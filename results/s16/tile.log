@@ -1,0 +1,16 @@
+mmq K2048 M1024 T64 us 59.80 relative_L2 0 max_abs 0
+tile K2048 M1024 T64 us 367.46 relative_L2 1.10364e-07 max_abs 1.33514e-05
+tile K2048 M1024 T64 us 367.09 relative_L2 1.10364e-07 max_abs 1.33514e-05
+mmq K2048 M1024 T64 us 59.69 relative_L2 0 max_abs 0
+mmq K512 M2048 T64 us 39.18 relative_L2 0 max_abs 0
+tile K512 M2048 T64 us 134.30 relative_L2 6.99315e-08 max_abs 2.86102e-06
+tile K512 M2048 T64 us 134.13 relative_L2 6.99315e-08 max_abs 2.86102e-06
+mmq K512 M2048 T64 us 39.15 relative_L2 0 max_abs 0
+mmq K2048 M1024 T256 us 215.73 relative_L2 0 max_abs 0
+tile K2048 M1024 T256 us 1408.33 relative_L2 1.01314e-07 max_abs 1.43051e-05
+tile K2048 M1024 T256 us 1409.67 relative_L2 1.01314e-07 max_abs 1.43051e-05
+mmq K2048 M1024 T256 us 216.54 relative_L2 0 max_abs 0
+mmq K512 M2048 T256 us 117.29 relative_L2 0 max_abs 0
+tile K512 M2048 T256 us 508.00 relative_L2 6.83426e-08 max_abs 2.86102e-06
+tile K512 M2048 T256 us 506.96 relative_L2 6.83426e-08 max_abs 2.86102e-06
+mmq K512 M2048 T256 us 117.26 relative_L2 0 max_abs 0

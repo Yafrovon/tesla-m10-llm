@@ -1,0 +1,53 @@
+device: Tesla M10, cc 5.0, 5 SMs
+FFS 128, launch shape: 8 groups, 12 entries (6.3 MB of weights)
+  engine gu + engine down      262.7 us   23.9 GB/s  max rel diff vs engine 0.0e+00
+  cg                           285.8 us   22.0 GB/s  max rel diff vs engine 0.0e+00
+  cs                           279.9 us   22.5 GB/s  max rel diff vs engine 0.0e+00
+  ldg                          262.1 us   24.0 GB/s  max rel diff vs engine 0.0e+00
+  narrow                       254.7 us   24.7 GB/s  max rel diff vs engine 0.0e+00
+  fpdot                        289.7 us   21.7 GB/s  max rel diff vs engine 0.0e+00
+  fpdot                        288.6 us   21.8 GB/s  max rel diff vs engine 0.0e+00
+  narrow                       253.4 us   24.8 GB/s  max rel diff vs engine 0.0e+00
+  ldg                          260.9 us   24.1 GB/s  max rel diff vs engine 0.0e+00
+  cs                           261.3 us   24.1 GB/s  max rel diff vs engine 0.0e+00
+  cg                           260.8 us   24.1 GB/s  max rel diff vs engine 0.0e+00
+  stock repeat                 238.7 us   26.4 GB/s  max rel diff vs engine 0.0e+00
+FFS 128, launch shape: 13 groups, 21 entries (10.2 MB of weights)
+  engine gu + engine down      352.0 us   29.0 GB/s  max rel diff vs engine 0.0e+00
+  cg                           380.6 us   26.9 GB/s  max rel diff vs engine 0.0e+00
+  cs                           380.6 us   26.9 GB/s  max rel diff vs engine 0.0e+00
+  ldg                          380.0 us   26.9 GB/s  max rel diff vs engine 0.0e+00
+  narrow                       384.3 us   26.6 GB/s  max rel diff vs engine 0.0e+00
+  fpdot                        445.3 us   23.0 GB/s  max rel diff vs engine 0.0e+00
+  fpdot                        445.0 us   23.0 GB/s  max rel diff vs engine 0.0e+00
+  narrow                       384.4 us   26.6 GB/s  max rel diff vs engine 0.0e+00
+  ldg                          379.9 us   26.9 GB/s  max rel diff vs engine 0.0e+00
+  cs                           380.9 us   26.8 GB/s  max rel diff vs engine 0.0e+00
+  cg                           380.1 us   26.9 GB/s  max rel diff vs engine 0.0e+00
+  stock repeat                 352.3 us   29.0 GB/s  max rel diff vs engine 0.0e+00
+FFS 128, launch shape: 16 groups, 26 entries (12.6 MB of weights)
+  engine gu + engine down      427.8 us   29.4 GB/s  max rel diff vs engine 0.0e+00
+  cg                           460.5 us   27.3 GB/s  max rel diff vs engine 0.0e+00
+  cs                           460.9 us   27.3 GB/s  max rel diff vs engine 0.0e+00
+  ldg                          459.9 us   27.4 GB/s  max rel diff vs engine 0.0e+00
+  narrow                       466.2 us   27.0 GB/s  max rel diff vs engine 0.0e+00
+  fpdot                        534.8 us   23.5 GB/s  max rel diff vs engine 0.0e+00
+  fpdot                        535.5 us   23.5 GB/s  max rel diff vs engine 0.0e+00
+  narrow                       466.4 us   27.0 GB/s  max rel diff vs engine 0.0e+00
+  ldg                          460.1 us   27.3 GB/s  max rel diff vs engine 0.0e+00
+  cs                           461.2 us   27.3 GB/s  max rel diff vs engine 0.0e+00
+  cg                           460.5 us   27.3 GB/s  max rel diff vs engine 0.0e+00
+  stock repeat                 427.8 us   29.4 GB/s  max rel diff vs engine 0.0e+00
+FFS 128, launch shape: 24 groups, 40 entries (18.9 MB of weights)
+  engine gu + engine down      624.7 us   30.2 GB/s  max rel diff vs engine 0.0e+00
+  cg                           680.0 us   27.8 GB/s  max rel diff vs engine 0.0e+00
+  cs                           680.6 us   27.7 GB/s  max rel diff vs engine 0.0e+00
+  ldg                          678.4 us   27.8 GB/s  max rel diff vs engine 0.0e+00
+  narrow                       686.9 us   27.5 GB/s  max rel diff vs engine 0.0e+00
+  fpdot                        776.0 us   24.3 GB/s  max rel diff vs engine 0.0e+00
+  fpdot                        774.9 us   24.4 GB/s  max rel diff vs engine 0.0e+00
+  narrow                       686.4 us   27.5 GB/s  max rel diff vs engine 0.0e+00
+  ldg                          678.6 us   27.8 GB/s  max rel diff vs engine 0.0e+00
+  cs                           680.5 us   27.7 GB/s  max rel diff vs engine 0.0e+00
+  cg                           679.9 us   27.8 GB/s  max rel diff vs engine 0.0e+00
+  stock repeat                 624.9 us   30.2 GB/s  max rel diff vs engine 0.0e+00

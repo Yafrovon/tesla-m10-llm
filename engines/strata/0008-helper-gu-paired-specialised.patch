@@ -1,0 +1,111 @@
+--- /tmp/remote_expert_opt.cu.p7	2026-12-09 22:52:45.927016400 -0500
++++ src/core/remote_expert_opt.cu	2026-12-09 22:52:45.936088888 -0500
+@@ -247,8 +247,46 @@
+     return t;
+ }
+ 
+-// gate + up + SwiGLU + q8_1 of the intermediates.  grid (16, groups), 256 threads: a block is 32 intermediate rows of one expert
+-// (= one 32-value q8_1 block of h), a warp does 4 of them, each for up to Q8P_E entries from one read of the weights.
++// gate + up + SwiGLU + q8_1 of the intermediates (patch 0008: the second form of this kernel).  grid (16, groups), 256 threads: a block is 32
++// intermediate rows of one expert (= one 32-value q8_1 block of h); a warp does 4 of them, TWO AT A TIME (four independent load chains), and the
++// inner loop is compiled for 1, 2 or 4 entries so it carries no per-entry test.  q8p_bench on one GM107 (3 experts, 5 entries): 119.7 us against
++// 142.2 us for the first form (one row at a time, a test per entry).
++template <int EC>
++__device__ __forceinline__ void q8p_gu_rows(const uint8_t* blob, int row0, int lane, int slot0, int c, const uint32_t (*xs)[Q8P_H / 4],
++                                            const float (*xd)[Q8P_H / 32], float (*hb)[32]) {
++    for (int rr = 0; rr < 4; rr += 2) {
++        float ag[2][EC], au[2][EC];
++#pragma unroll
++        for (int p = 0; p < 2; ++p)
++#pragma unroll
++            for (int e = 0; e < EC; ++e) { ag[p][e] = 0.0f; au[p][e] = 0.0f; }
++        for (int j = lane; j < Q8P_H / 4; j += 32) {
++#pragma unroll
++            for (int p = 0; p < 2; ++p) {
++                const int row = row0 + rr + p;
++                const uint32_t wg = reinterpret_cast<const uint32_t*>(blob + (size_t) row * Q8P_H)[j];
++                const uint32_t wu = reinterpret_cast<const uint32_t*>(blob + Q8P_UP + (size_t) row * Q8P_H)[j];
++                const float sg = __half2float((reinterpret_cast<const __half*>(blob + Q8P_SG) + (size_t) row * (Q8P_H / 32))[j >> 3]);
++                const float su = __half2float((reinterpret_cast<const __half*>(blob + Q8P_SU) + (size_t) row * (Q8P_H / 32))[j >> 3]);
++#pragma unroll
++                for (int e = 0; e < EC; ++e) {
++                    const uint32_t u = xs[e][j];
++                    const float d = xd[e][j >> 3];
++                    ag[p][e] = fmaf((float) q8p_dot4(wg, u), sg * d, ag[p][e]);
++                    au[p][e] = fmaf((float) q8p_dot4(wu, u), su * d, au[p][e]);
++                }
++            }
++        }
++#pragma unroll
++        for (int p = 0; p < 2; ++p)
++#pragma unroll
++            for (int e = 0; e < EC; ++e) {
++                const float a = q8p_wsum(ag[p][e]), b = q8p_wsum(au[p][e]);
++                if (lane == 0 && e < c) hb[e][slot0 + rr + p] = a / (1.0f + expf(-a)) * b;
++            }
++    }
++}
++
+ __global__ void __launch_bounds__(256) q8p_gu_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
+                                                     const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_tok,
+                                                     const uint8_t* __restrict__ xq, uint8_t* __restrict__ hq) {
+@@ -262,46 +300,24 @@
+     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+     for (int base = 0; base < cnt; base += Q8P_E) {
+         const int c = min(Q8P_E, cnt - base);
+-        for (int i = threadIdx.x; i < c * (Q8P_H / 4); i += 256) {
++        for (int i = threadIdx.x; i < Q8P_E * (Q8P_H / 4); i += 256) {
+             const int e = i / (Q8P_H / 4), w = i % (Q8P_H / 4);
+-            const uint8_t* blk = xq + ((size_t) ent_tok[e0 + base + e] * (Q8P_H / 32) + (w >> 3)) * 36;
+-            xs[e][w] = *reinterpret_cast<const uint32_t*>(blk + 4 + (w & 7) * 4);
++            uint32_t v = 0;   // (entries past c are zero: the 4-entry form reads them)
++            if (e < c) {
++                const uint8_t* blk = xq + ((size_t) ent_tok[e0 + base + e] * (Q8P_H / 32) + (w >> 3)) * 36;
++                v = *reinterpret_cast<const uint32_t*>(blk + 4 + (w & 7) * 4);
++            }
++            xs[e][w] = v;
+         }
+-        for (int i = threadIdx.x; i < c * (Q8P_H / 32); i += 256) {
++        for (int i = threadIdx.x; i < Q8P_E * (Q8P_H / 32); i += 256) {
+             const int e = i / (Q8P_H / 32), b = i % (Q8P_H / 32);
+-            xd[e][b] = __half2float(*reinterpret_cast<const __half*>(xq + ((size_t) ent_tok[e0 + base + e] * (Q8P_H / 32) + b) * 36));
++            xd[e][b] = e < c ? __half2float(*reinterpret_cast<const __half*>(xq + ((size_t) ent_tok[e0 + base + e] * (Q8P_H / 32) + b) * 36)) : 0.0f;
+         }
+         __syncthreads();
+-        for (int rr = 0; rr < 4; ++rr) {
+-            const int row = blockIdx.x * 32 + warp * 4 + rr;
+-            const uint32_t* G = reinterpret_cast<const uint32_t*>(blob + (size_t) row * Q8P_H);
+-            const uint32_t* U = reinterpret_cast<const uint32_t*>(blob + Q8P_UP + (size_t) row * Q8P_H);
+-            const __half* SG = reinterpret_cast<const __half*>(blob + Q8P_SG) + (size_t) row * (Q8P_H / 32);
+-            const __half* SU = reinterpret_cast<const __half*>(blob + Q8P_SU) + (size_t) row * (Q8P_H / 32);
+-            float ag[Q8P_E], au[Q8P_E];
+-#pragma unroll
+-            for (int e = 0; e < Q8P_E; ++e) { ag[e] = 0.0f; au[e] = 0.0f; }
+-            for (int j = lane; j < Q8P_H / 4; j += 32) {
+-                const uint32_t wg = G[j], wu = U[j];
+-                const float sg = __half2float(SG[j >> 3]), su = __half2float(SU[j >> 3]);
+-#pragma unroll
+-                for (int e = 0; e < Q8P_E; ++e) {
+-                    if (e < c) {
+-                        const uint32_t u = xs[e][j];
+-                        const float d = xd[e][j >> 3];
+-                        ag[e] = fmaf((float) q8p_dot4(wg, u), sg * d, ag[e]);
+-                        au[e] = fmaf((float) q8p_dot4(wu, u), su * d, au[e]);
+-                    }
+-                }
+-            }
+-#pragma unroll
+-            for (int e = 0; e < Q8P_E; ++e) {
+-                if (e < c) {
+-                    const float a = q8p_wsum(ag[e]), b = q8p_wsum(au[e]);
+-                    if (lane == 0) hb[e][warp * 4 + rr] = a / (1.0f + expf(-a)) * b;
+-                }
+-            }
+-        }
++        const int row0 = blockIdx.x * 32 + warp * 4;
++        if (c == 1) q8p_gu_rows<1>(blob, row0, lane, warp * 4, c, xs, xd, hb);
++        else if (c == 2) q8p_gu_rows<2>(blob, row0, lane, warp * 4, c, xs, xd, hb);
++        else q8p_gu_rows<4>(blob, row0, lane, warp * 4, c, xs, xd, hb);
+         __syncthreads();
+         if (warp < c) {   // warp e quantizes entry e's 32 intermediates of this block: ggml quantize_row_q8_1
+             const float v = hb[warp][lane];

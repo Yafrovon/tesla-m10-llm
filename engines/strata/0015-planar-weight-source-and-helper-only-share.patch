@@ -1,0 +1,285 @@
+--- /tmp/remote_expert_opt.cu.p13	2026-12-10 07:03:16.861056247 -0500
++++ src/core/remote_expert_opt.cu	2026-12-10 07:03:16.864273374 -0500
+@@ -448,3 +448,54 @@
+ }
+ size_t q8p_slot_bytes(int nslices) { const int ffs = Q8P_FF / nslices; return Q8P_SD + (size_t) (ffs / 32) * Q8P_H * 2; }
+ }  // namespace strata::kernels
++
++// ---------------------------------------------------------------------------------------------------------------------------
++// HomeAI patch 0015: a helper's planar / sliced slot back to GGUF bytes, on the die - so the helpers can be the SOURCE of expert weights for
++// prompt reading (STRATA_PREFILL_HELPER_SOURCE) with the planar kernel's layout too: a machine whose RAM cannot hold the experts.
++// One thread per 34-byte Q8_0 block (fp16 d + 32 int8).  Output per slot, back to back: the slice's gate rows (ffs x 2176 bytes, GGUF order),
++// its up rows, then for every down row its (ffs / 32) blocks; the host puts the three pieces at their places in the blob image.
++namespace strata::kernels {
++namespace {
++template <int FFS>
++__global__ void __launch_bounds__(256) q8p_unlayout_kernel(const unsigned long long* __restrict__ slot_ptr, uint8_t* __restrict__ out) {
++    constexpr int ffs = FFS;
++    constexpr int NBG = Q8P_H / 32, NBD = FFS / 32;                    // blocks per gate/up row, per down row (of this slice)
++    constexpr int kGate = FFS * NBG, kAll = 2 * kGate + Q8P_H * NBD;   // blocks of gate, of the whole slice
++    const int b = blockIdx.x * 256 + threadIdx.x;
++    if (b >= kAll) return;
++    const uint8_t* blob = reinterpret_cast<const uint8_t*>(slot_ptr[blockIdx.y]);
++    uint8_t* o = out + (size_t) blockIdx.y * ((size_t) kAll * 34);
++    uint32_t w[8];
++    uint16_t d;
++    if (b < 2 * kGate) {
++        const bool up = b >= kGate;
++        const int i = up ? b - kGate : b, row = i / NBG, blk = i % NBG;
++        const uint32_t* q = reinterpret_cast<const uint32_t*>(blob + (up ? Q8P_UP : 0) + (size_t) row * Q8P_H) + blk * 8;
++        d = *(reinterpret_cast<const uint16_t*>(blob + (up ? Q8P_SU : Q8P_SG)) + (size_t) row * NBG + blk);
++#pragma unroll
++        for (int k = 0; k < 8; ++k) w[k] = q[k];
++    } else {
++        const int i = b - 2 * kGate, row = i / NBD, blk = i % NBD;
++        const uint32_t* dt = reinterpret_cast<const uint32_t*>(blob + Q8P_DOWN);
++        d = *(reinterpret_cast<const uint16_t*>(blob + Q8P_SD) + (size_t) blk * Q8P_H + row);
++#pragma unroll
++        for (int k = 0; k < 8; ++k) w[k] = dt[(size_t) (blk * 8 + k) * Q8P_H + row];
++    }
++    uint16_t* p = reinterpret_cast<uint16_t*>(o + (size_t) b * 34);   // 34 * b is even: 2-byte stores
++    p[0] = d;
++#pragma unroll
++    for (int k = 0; k < 8; ++k) { p[1 + 2 * k] = (uint16_t) w[k]; p[2 + 2 * k] = (uint16_t) (w[k] >> 16); }
++}
++}  // namespace
++
++/// `n` slots (device pointers in slot_ptr, a device array) -> out, n x q8p_slot_bytes(512 / ffs) bytes (the same size as a slot).
++void q8p_unlayout(const unsigned long long* slot_ptr, int n, uint8_t* out, void* stream, int ffs) {
++    if (n <= 0) return;
++    cudaStream_t s = (cudaStream_t) stream;
++    const unsigned gx = (unsigned) ((2 * ffs * (Q8P_H / 32) + Q8P_H * (ffs / 32) + 255) / 256);
++    if (ffs == 512) q8p_unlayout_kernel<512><<<dim3(gx, (unsigned) n), 256, 0, s>>>(slot_ptr, out);
++    else if (ffs == 256) q8p_unlayout_kernel<256><<<dim3(gx, (unsigned) n), 256, 0, s>>>(slot_ptr, out);
++    else if (ffs == 64) q8p_unlayout_kernel<64><<<dim3(gx, (unsigned) n), 256, 0, s>>>(slot_ptr, out);
++    else q8p_unlayout_kernel<128><<<dim3(gx, (unsigned) n), 256, 0, s>>>(slot_ptr, out);
++}
++}  // namespace strata::kernels
+--- /tmp/remote_experts.cpp.p14	2026-12-10 07:03:16.862202636 -0500
++++ src/core/remote_experts.cpp	2026-12-10 07:03:16.874519920 -0500
+@@ -28,6 +28,7 @@
+                         int groups, const void* x_q8_1, void* scratch, float* out, void* stream, int ffs);
+ void q8p_relayout(const uint8_t* blob, size_t up_off, size_t down_off, uint8_t* dst, int slice, int nslices);
+ size_t q8p_slot_bytes(int nslices);
++void q8p_unlayout(const unsigned long long* slot_ptr, int n, uint8_t* out, void* stream, int ffs);
+ }
+ namespace strata::core {
+ namespace {
+@@ -697,6 +698,105 @@
+     return true;
+ }
+ 
++// ---- HomeAI patch 0015: planar / sliced slots as the prompt path's weight source ------------------------------------------------------------
++bool RemoteExperts::planar() const { return q8p_mode(); }
++
++bool RemoteExperts::un_queue(const int32_t* layers, const int32_t* experts, uint8_t* const* dst, int n, std::string& err) {
++    un_n_ = 0;
++    if (device_ < 0 || read_stream_ == nullptr || n <= 0 || n > kUn) { err = "helper weight source: batch outside its limits"; return false; }
++    DeviceScope scope(device_);
++    if (!scope.ok) { err = scope.error(device_); return false; }
++    const int ns = q8s_slice_ >= 0 ? q8s_slices() : 1, ffs = 512 / ns, sl = q8s_slice_ >= 0 ? q8s_slice_ : 0;
++    const size_t slot_b = strata::kernels::q8p_slot_bytes(ns);
++    const size_t gate_b = (size_t) ffs * 2176, down_b = (size_t) 2048 * (ffs / 32) * 34;
++    if (d_un_ == nullptr) {
++        const bool ok = check(cudaMalloc((void**) &d_un_, (size_t) kUn * slot_b), "weight source image", err, device_) &&
++                        check(cudaMalloc(&d_un_ptr_, (size_t) kUn * 8), "weight source pointers", err, device_) &&
++                        check(cudaHostAlloc(&h_un_ptr_, (size_t) kUn * 8, cudaHostAllocPortable), "weight source pointer staging", err, device_) &&
++                        check(cudaHostAlloc((void**) &h_un_down_, (size_t) kUn * down_b, cudaHostAllocPortable), "weight source down staging", err, device_);
++        if (!ok) { d_un_ = nullptr; return false; }
++    }
++    auto* hp = (unsigned long long*) h_un_ptr_;
++    for (int i = 0; i < n; ++i) {
++        const int32_t slot = cache_.slot_of(layers[i], experts[i]);
++        if (slot < 0) { err = "helper weight source: an expert the helper does not hold"; return false; }
++        hp[i] = (unsigned long long) cache_.device_slot(slot);
++    }
++    const auto L = strata::kernels::native_expert_layout(8, 8, 2048, 512);
++    const cudaStream_t s = read_stream_;
++    if (!check(cudaMemcpyAsync(d_un_ptr_, h_un_ptr_, (size_t) n * 8, cudaMemcpyHostToDevice, s), "weight source pointers copy", err, device_)) return false;
++    strata::kernels::q8p_unlayout((const unsigned long long*) d_un_ptr_, n, d_un_, s, ffs);
++    for (int i = 0; i < n; ++i) {
++        const uint8_t* img = d_un_ + (size_t) i * slot_b;
++        const bool ok = check(cudaMemcpyAsync(dst[i] + (size_t) sl * gate_b, img, gate_b, cudaMemcpyDeviceToHost, s), "weight source gate rows", err, device_) &&
++                        check(cudaMemcpyAsync(dst[i] + L.up_off + (size_t) sl * gate_b, img + gate_b, gate_b, cudaMemcpyDeviceToHost, s), "weight source up rows", err, device_) &&
++                        check(cudaMemcpyAsync(h_un_down_ + (size_t) i * down_b, img + 2 * gate_b, down_b, cudaMemcpyDeviceToHost, s), "weight source down blocks", err, device_);
++        if (!ok) { cudaStreamSynchronize(s); return false; }
++    }
++    un_n_ = n;
++    return true;
++}
++
++bool RemoteExperts::un_finish(const int32_t*, uint8_t* const* dst, int n, std::string& err) {
++    if (un_n_ != n) { err = "helper weight source: nothing queued"; return false; }
++    DeviceScope scope(device_);
++    if (!scope.ok) { err = scope.error(device_); return false; }
++    if (!check(cudaStreamSynchronize(read_stream_), "weight source wait", err, device_)) return false;
++    const int ns = q8s_slice_ >= 0 ? q8s_slices() : 1, ffs = 512 / ns, sl = q8s_slice_ >= 0 ? q8s_slice_ : 0;
++    const size_t piece = (size_t) (ffs / 32) * 34, down_b = (size_t) 2048 * piece, at = (size_t) sl * piece;
++    const auto L = strata::kernels::native_expert_layout(8, 8, 2048, 512);
++    for (int i = 0; i < n; ++i) {   // this slice's blocks of every down row, to their place in the row (544 bytes a row)
++        const uint8_t* src = h_un_down_ + (size_t) i * down_b;
++        uint8_t* d = dst[i] + L.down_off + at;
++        if (ns == 1) { std::memcpy(d, src, down_b); continue; }
++        for (int r = 0; r < 2048; ++r) std::memcpy(d + (size_t) r * 544, src + (size_t) r * piece, piece);
++    }
++    un_n_ = 0;
++    return true;
++}
++
++namespace {
++// Serve `n` blobs from the planar / sliced helpers into dst (GGUF bytes); got[i] = 1 where it worked.  Sliced: every helper adds its part.
++void planar_source_copy(const std::vector<RemoteExperts*>& helpers, const int32_t* layers, const int32_t* experts, uint8_t* const* dst, size_t n, uint8_t* got,
++                        std::string& err) {
++    std::fill(got, got + n, 0);
++    if (helpers.empty()) return;
++    const bool sliced = q8s_slices() > 0;
++    std::vector<int32_t> bl, be;
++    std::vector<uint8_t*> bd;
++    std::vector<size_t> bi;
++    auto flush = [&](RemoteExperts* only) {
++        if (bl.empty()) return;
++        bool ok = true;
++        if (sliced) {
++            for (RemoteExperts* h : helpers) ok = ok && h->un_queue(bl.data(), be.data(), bd.data(), (int) bl.size(), err);
++            for (RemoteExperts* h : helpers) ok = h->un_finish(bl.data(), bd.data(), (int) bl.size(), err) && ok;
++        } else {
++            ok = only->un_queue(bl.data(), be.data(), bd.data(), (int) bl.size(), err) && only->un_finish(bl.data(), bd.data(), (int) bl.size(), err);
++        }
++        if (ok) for (size_t i : bi) got[i] = 1;
++        bl.clear(); be.clear(); bd.clear(); bi.clear();
++    };
++    if (sliced) {
++        for (size_t i = 0; i < n; ++i) {
++            if (dst[i] == nullptr || !helpers[0]->holds(layers[i], experts[i])) continue;
++            bl.push_back(layers[i]); be.push_back(experts[i]); bd.push_back(dst[i]); bi.push_back(i);
++            if ((int) bl.size() == RemoteExperts::kUn) flush(nullptr);
++        }
++        flush(nullptr);
++    } else {
++        for (RemoteExperts* h : helpers) {
++            for (size_t i = 0; i < n; ++i) {
++                if (dst[i] == nullptr || got[i] || !h->holds(layers[i], experts[i])) continue;
++                bl.push_back(layers[i]); be.push_back(experts[i]); bd.push_back(dst[i]); bi.push_back(i);
++                if ((int) bl.size() == RemoteExperts::kUn) flush(h);
++            }
++            flush(h);
++        }
++    }
++}
++}  // namespace
++
+ bool RemoteExperts::copy_cached_blobs(const int32_t* layers, const int32_t* experts, uint8_t* const* dst,
+                                       size_t n, uint8_t* hit, std::string& err) {
+     std::fill(hit, hit + n, 0);
+@@ -730,6 +830,20 @@
+ }
+ 
+ bool RemotePrefillSource::copy_blob(int64_t layer, int64_t expert, uint8_t* dst) {
++    if (dst != nullptr && !helpers_.empty() && helpers_[0]->planar() && from_helper(layer, expert)) {   // patch 0015
++        const int32_t l = (int32_t) layer, e = (int32_t) expert;
++        uint8_t* d = dst;
++        uint8_t got = 0;
++        std::string err;
++        planar_source_copy(helpers_, &l, &e, &d, 1, &got, err);
++        if (got) {
++            helper_blobs_.fetch_add(1, std::memory_order_relaxed);
++            helper_bytes_.fetch_add(strata::kernels::cpu::expert_layout().blob_bytes(layer), std::memory_order_relaxed);
++            return true;
++        }
++        warn(err);
++        return fallback_.copy_blob(layer, expert, dst);
++    }
+     if (dst != nullptr && from_helper(layer, expert)) {
+         const int32_t l = (int32_t) layer, e = (int32_t) expert;
+         uint8_t* d = dst;
+@@ -752,6 +866,24 @@
+ 
+ bool RemotePrefillSource::copy_blobs(const int32_t* layers, const int32_t* experts, uint8_t* const* dst, size_t n) {
+     if (helpers_.empty() || n == 0) return fallback_.copy_blobs(layers, experts, dst, n);
++    if (helpers_[0]->planar()) {   // patch 0015: planar / sliced slots are un-laid-out on the dies; what they do not serve comes from the fallback
++        static std::mutex mu;
++        std::lock_guard<std::mutex> lock(mu);
++        std::vector<uint8_t> got(n, 0);
++        std::string err;
++        planar_source_copy(helpers_, layers, experts, dst, n, got.data(), err);
++        if (!err.empty()) warn(err);
++        std::vector<int32_t> ml, me;
++        std::vector<uint8_t*> md;
++        uint64_t blobs = 0, bytes = 0;
++        for (size_t i = 0; i < n; ++i) {
++            if (got[i]) { ++blobs; bytes += strata::kernels::cpu::expert_layout().blob_bytes(layers[i]); }
++            else { ml.push_back(layers[i]); me.push_back(experts[i]); md.push_back(dst[i]); }
++        }
++        helper_blobs_.fetch_add(blobs, std::memory_order_relaxed);
++        helper_bytes_.fetch_add(bytes, std::memory_order_relaxed);
++        return ml.empty() ? true : fallback_.copy_blobs(ml.data(), me.data(), md.data(), ml.size());
++    }
+     thread_local std::vector<int32_t> hl, he;
+     thread_local std::vector<uint8_t*> hd;
+     thread_local std::vector<size_t> idx;
+--- /tmp/remote_experts.hpp.p14	2026-12-10 07:03:16.863283421 -0500
++++ include/strata/core/remote_experts.hpp	2026-12-10 07:03:16.874178394 -0500
+@@ -73,6 +73,13 @@
+     bool pf_wait(std::string& err);
+     static constexpr int kPfTok = 4096, kPfEnt = 4096, kPfGroups = 256;
+ 
++    /// HomeAI patch 0015: queue this helper's part of `n` blobs (planar or sliced slots) into dst (GGUF bytes); un_finish() waits and places the
++    /// down pieces.  n <= kUn.  Every helper of a sliced set must be asked for the same blobs.
++    bool un_queue(const int32_t* layers, const int32_t* experts, uint8_t* const* dst, int n, std::string& err);
++    bool un_finish(const int32_t* layers, uint8_t* const* dst, int n, std::string& err);
++    bool planar() const;
++    static constexpr int kUn = 48;
++
+ private:
+     friend class RemoteExpertOpt;
+     RemoteExpertOpt* remote_opt_ = nullptr;
+@@ -110,6 +117,12 @@
+     std::string par_err_;
+     bool par_ok_ = true;
+     void par_post(std::function<bool()> job);
++    // HomeAI patch 0015: the planar / sliced slots as a prompt-reading weight source (un-layout on the die, pieces copied back)
++    uint8_t* d_un_ = nullptr;
++    void* d_un_ptr_ = nullptr;
++    void* h_un_ptr_ = nullptr;
++    uint8_t* h_un_down_ = nullptr;
++    int un_n_ = 0;
+     int q8s_slice_ = -1;       ///< HomeAI patch 0010 (STRATA_REMOTE_Q8S): which slice of every expert this helper holds; -1 = whole experts
+     float* d_out_ = nullptr;
+     uint8_t* d_q8_ = nullptr;
+--- /tmp/prefill.cpp.p12	2026-12-10 07:03:16.864273374 -0500
++++ src/prefill/prefill.cpp	2026-12-10 07:08:58.319493190 -0500
+@@ -6309,7 +6309,11 @@
+                                 ++nstream;
+                                 // a blob the CPU reads from RAM: page-locked, or any other that is not assembled into a
+                                 // short-lived buffer (the arena's unpinned part, the mapped experts.bin's pages)
+-                                if (c <= cpu_share_nt() && (m.src->pinned(l, e) || !m.src->transient(l, e)))
++                                // (patch 0015) an expert the helper GPUs hold is a candidate too when their prompt share is on, even if the host has no
++                                // stable copy of it (the helpers are then the weight source): the helpers compute it, the CPU never reads it
++                                if (c <= cpu_share_nt() && (m.src->pinned(l, e) || !m.src->transient(l, e) ||
++                                                            (strata::core::g_pf_helper_share.run && strata::core::g_pf_helper_share.frac > 0.0 &&
++                                                             strata::core::g_pf_helper_share.holds(l, e))))
+                                     cand.emplace_back(c, e);
+                             }
+                             std::sort(cand.begin(), cand.end());
+@@ -6323,7 +6327,9 @@
+                                 const int32_t e = cand[i].second;
+                                 if (rows_cpu + cand[i].first > kShareRowsMax) break;   // (only a wide group, STRATA_PREFILL_CPU_SHARE_NT, gets near it)
+                                 const uint8_t* b = m.src->blob_stable(l, e);
+-                                if (b == nullptr) continue;
++                                const bool helper_only = m.src->transient(l, e) && strata::core::g_pf_helper_share.run &&
++                                                         strata::core::g_pf_helper_share.frac > 0.0 && strata::core::g_pf_helper_share.holds(l, e);
++                                if (b == nullptr && !helper_only) continue;
+                                 if (on_cpu.empty()) {
+                                     on_cpu.assign((size_t) m.g->n_expert, 0);
+                                     cpu_blob.assign((size_t) m.g->n_expert, nullptr);
+@@ -6595,7 +6601,9 @@
+                                         int64_t rows_h = 0;
+                                         on_helper.assign((size_t) m.g->n_expert, 0);
+                                         for (const auto& w : wide) {
+-                                            if ((double) (rows_h + w.first) > hs.frac * (double) rows_all) continue;
++                                            // (patch 0015) an expert whose weights the host does not hold in a stable copy is the helpers' whatever the fraction
++                                            const bool forced = m.src->transient(l, w.second);
++                                            if (!forced && (double) (rows_h + w.first) > hs.frac * (double) rows_all) continue;
+                                             on_helper[(size_t) w.second] = 1;
+                                             rows_h += w.first;
+                                             hjobs.push_back({w.second, src_h + (size_t) m.off[(size_t) w.second], w.first,

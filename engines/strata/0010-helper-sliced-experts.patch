@@ -1,0 +1,299 @@
+--- /tmp/remote_experts.cpp.p9	2026-12-10 00:15:58.562379100 -0500
++++ src/core/remote_experts.cpp	2026-12-10 00:15:58.581065805 -0500
+@@ -17,8 +17,9 @@
+ 
+ namespace strata::kernels {   // HomeAI patch 0006 (src/core/remote_expert_opt.cu): the planar Q8 helper kernel for GM107
+ void q8p_expert_grouped(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok,
+-                        int groups, const void* x_q8_1, void* scratch, float* out, void* stream);
+-void q8p_relayout(const uint8_t* blob, size_t up_off, size_t down_off, uint8_t* dst);
++                        int groups, const void* x_q8_1, void* scratch, float* out, void* stream, int ffs);
++void q8p_relayout(const uint8_t* blob, size_t up_off, size_t down_off, uint8_t* dst, int slice, int nslices);
++size_t q8p_slot_bytes(int nslices);
+ }
+ namespace strata::core {
+ namespace {
+@@ -36,6 +37,18 @@
+     }();
+     return on;
+ }
++// HomeAI patch 0010: STRATA_REMOTE_Q8S=N (2 or 4, with STRATA_REMOTE_Q8P=1 and N helper GPUs): every helper holds slice r of N of EVERY expert of the
++// same list (not N disjoint sets of whole experts), computes its share of each routed expert, and the host adds the N partial rows.
++int q8s_slices() {
++    static const int n = [] {
++        const char* v = std::getenv("STRATA_REMOTE_Q8S");
++        const int k = v ? std::atoi(v) : 0;
++        return (k == 2 || k == 4) && q8p_mode() ? k : 0;
++    }();
++    return n;
++}
++int q8s_opened = 0;                                              // helpers opened so far = the next slice index
++std::vector<std::pair<int32_t, int32_t>> q8s_list;               // the experts slice 0 took: every later slice holds exactly these
+ }
+ namespace {
+ constexpr int64_t H = strata::kernels::cpu::H;
+@@ -178,11 +191,19 @@
+     std::vector<std::pair<int32_t, int32_t>> selected;
+     selected.reserve((size_t) std::min<int64_t>(slots, layers * experts));
+     std::vector<uint8_t> picked(claimed.size(), 0);
++    const int q8s = q8s_slices();
++    const uint64_t q8s_bytes = q8s ? (uint64_t) strata::kernels::q8p_slot_bytes(q8s) : 0;
++    if (q8s) q8s_slice_ = q8s_opened++;
++    if (q8s && q8s_slice_ >= q8s) { err = "STRATA_REMOTE_Q8S: more helper GPUs than slices"; close(); return false; }
++    if (q8s && q8s_slice_ > 0) {   // the same experts as slice 0, whatever was claimed since
++        selected = q8s_list;
++        needed = (uint64_t) selected.size() * ((q8s_bytes + 255) / 256 * 256);
++    } else
+     for (const auto& pair : ranked) {
+         if (pair.first < 0 || pair.first >= layers || pair.second < 0 || pair.second >= experts) continue;
+         const size_t index = (size_t) pair.first * (size_t) experts + (size_t) pair.second;
+         if (primary.slot_of(pair.first, pair.second) < 0 && !claimed[index] && !picked[index]) {
+-            const uint64_t bytes = lay.native ? (lay.blob_bytes(pair.first) + 255) / 256 * 256 : lay.max_blob;
++            const uint64_t bytes = q8s ? (q8s_bytes + 255) / 256 * 256 : lay.native ? (lay.blob_bytes(pair.first) + 255) / 256 * 256 : lay.max_blob;
+             if (auto_size && needed + bytes + (512ull << 20) > free_bytes) break;
+             selected.push_back(pair);
+             needed += bytes;
+@@ -195,10 +216,11 @@
+                                                           : " experts: no unclaimed experts remain");
+         close(); return false;
+     }
++    if (q8s && q8s_slice_ == 0) q8s_list = selected;
+     std::vector<int64_t> sizes;
+     if (lay.native) {
+         sizes.reserve(selected.size());
+-        for (const auto& pair : selected) sizes.push_back((int64_t) lay.blob_bytes(pair.first));
++        for (const auto& pair : selected) sizes.push_back(q8s ? (int64_t) q8s_bytes : (int64_t) lay.blob_bytes(pair.first));
+     }
+     // Leave room for the CUDA context, staging and later driver allocations, especially under WDDM.
+     if (needed + (512ull << 20) > free_bytes) {
+@@ -215,12 +237,12 @@
+         const uint8_t* blob = source.blob(pair.first, pair.second);
+         if (blob && q8p_mode()) {   // patch 0006: the slot holds the planar layout (same bytes, re-ordered on the host)
+             const auto L = strata::kernels::native_expert_layout(8, 8, 2048, 512);
+-            q8p_buf.resize((size_t) lay.blob_bytes(pair.first));
+-            strata::kernels::q8p_relayout(blob, L.up_off, L.down_off, q8p_buf.data());
++            q8p_buf.resize(q8s ? (size_t) q8s_bytes : (size_t) lay.blob_bytes(pair.first));
++            strata::kernels::q8p_relayout(blob, L.up_off, L.down_off, q8p_buf.data(), q8s ? q8s_slice_ : 0, q8s ? q8s : 1);
+             blob = q8p_buf.data();
+             if (q8p_first.empty()) q8p_first = q8p_buf;
+         }
+-        if (slot < 0 || !blob || !cache_.fill_slot_blocking(slot, blob, err, (int64_t) lay.blob_bytes(pair.first))) {
++        if (slot < 0 || !blob || !cache_.fill_slot_blocking(slot, blob, err, q8s ? (int64_t) q8s_bytes : (int64_t) lay.blob_bytes(pair.first))) {
+             err = "CUDA" + std::to_string(device) + " experts: " +
+                   (err.empty() ? "cache fill failed" : err);
+             close(); return false;
+@@ -228,7 +250,7 @@
+     }
+     const auto& first = selected.front();
+     if (!cache_.verify_slot(cache_.slot_of(first.first, first.second), q8p_first.empty() ? source.blob(first.first, first.second) : q8p_first.data(),
+-                            err, (int64_t) lay.blob_bytes(first.first))) {
++                            err, q8s ? (int64_t) q8s_bytes : (int64_t) lay.blob_bytes(first.first))) {
+         err = "CUDA" + std::to_string(device) + " experts: " + err;
+         close(); return false;
+     }
+@@ -309,7 +331,7 @@
+     std::fill(group_of_.begin(), group_of_.begin() + n, -1);
+     for (int64_t i = 0; i < n; ++i) {
+         const int32_t e = ids[i];
+-        if ((kind && kind[i] != -1) || e < 0 || e >= n_expert_ ||
++        if ((kind && kind[i] != -1 && !(q8s_slice_ > 0 && kind[i] == 2)) || e < 0 || e >= n_expert_ ||
+             (primary_res && primary_res[(size_t) layer * (size_t) n_expert_ + (size_t) e] >= 0)) continue;
+         const int32_t slot = cache_.slot_of(layer, e);
+         if (slot < 0) continue;
+@@ -388,7 +410,8 @@
+         auto L = strata::kernels::native_expert_layout(fmt.gu_type, fmt.d_type, fmt.n_embd, fmt.n_ff);
+         if (fmt.had_d) { L.had_block = fmt.had_block; L.d_signs = d_sh_; }
+         if (q8p_mode())
+-            strata::kernels::q8p_expert_grouped(d_ptr_, d_start_, d_count_, d_dst_, d_tok_, groups_, d_q8_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s);
++            strata::kernels::q8p_expert_grouped(d_ptr_, d_start_, d_count_, d_dst_, d_tok_, groups_, d_q8_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s,
++                                                q8s_slice_ >= 0 ? 512 / q8s_slices() : 512);
+         else
+         strata::kernels::native_expert_grouped(L, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
+                                                groups_, (int64_t) dst_.size(), d_q8_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s);
+@@ -447,6 +470,14 @@
+ #endif
+     ms_wait_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
+     if (remote_opt_ && remote_opt_->active()) { remote_opt_->accumulate(*this); return true; }
++    if (q8s_slice_ > 0) {   // patch 0010: a later slice adds its partial rows to slice 0's
++        for (size_t i = 0; i < original_row_.size(); ++i) {
++            float* o = out + (size_t) original_row_[i] * H;
++            const float* p = h_out_ + i * H;
++            for (int64_t c = 0; c < H; ++c) o[c] += p[c];
++        }
++        return true;
++    }
+     for (size_t i = 0; i < original_row_.size(); ++i)
+         std::memcpy(out + (size_t) original_row_[i] * H, h_out_ + i * H, (size_t) H * sizeof(float));
+     return true;
+--- /tmp/remote_expert_opt.cu.p8	2026-12-10 00:15:58.563620922 -0500
++++ src/core/remote_expert_opt.cu	2026-12-10 00:15:58.580610252 -0500
+@@ -221,7 +221,15 @@
+ namespace strata::kernels {
+ namespace {
+ constexpr int Q8P_H = 2048, Q8P_FF = 512, Q8P_E = 4;   // Q8P_E: entries (tokens routed to one expert) per pass over its weights
+-constexpr size_t Q8P_UP = 1u << 20, Q8P_DOWN = 2u << 20, Q8P_SG = 3u << 20, Q8P_SU = Q8P_SG + 65536, Q8P_SD = Q8P_SU + 65536;
++// (patch 0010) a slot holds `ffs` of the 512 intermediate rows: 512 = the whole expert, 128 = a quarter (STRATA_REMOTE_Q8S=4: every expert is
++// sliced over four helper GPUs, each computes its quarter of gate/up and the down contribution of those 128 intermediates, the host adds the four
++// partial outputs: m10dis's "slice, do not place" - every die gets the same work for every layer, so no die is the one the layer waits for).
++// Offsets inside a slot, as functions of ffs (512 gives the patch 0006 layout: 1 MiB, 2 MiB, 3 MiB, +64 KiB, +64 KiB):
++#define Q8P_UP ((size_t) ffs * Q8P_H)
++#define Q8P_DOWN ((size_t) ffs * Q8P_H * 2)
++#define Q8P_SG ((size_t) ffs * Q8P_H * 3)
++#define Q8P_SU (Q8P_SG + (size_t) ffs * (Q8P_H / 32) * 2)
++#define Q8P_SD (Q8P_SU + (size_t) ffs * (Q8P_H / 32) * 2)
+ 
+ __device__ __forceinline__ float q8p_wsum(float v) {
+     v += __shfl_down_sync(0xffffffffu, v, 16);
+@@ -252,7 +260,7 @@
+ // inner loop is compiled for 1, 2 or 4 entries so it carries no per-entry test.  q8p_bench on one GM107 (3 experts, 5 entries): 119.7 us against
+ // 142.2 us for the first form (one row at a time, a test per entry).
+ template <int EC>
+-__device__ __forceinline__ void q8p_gu_rows(const uint8_t* blob, int row0, int lane, int slot0, int c, const uint32_t (*xs)[Q8P_H / 4],
++__device__ __forceinline__ void q8p_gu_rows(const uint8_t* blob, int ffs, int row0, int lane, int slot0, int c, const uint32_t (*xs)[Q8P_H / 4],
+                                             const float (*xd)[Q8P_H / 32], float (*hb)[32]) {
+     for (int rr = 0; rr < 4; rr += 2) {
+         float ag[2][EC], au[2][EC];
+@@ -289,7 +297,7 @@
+ 
+ __global__ void __launch_bounds__(256) q8p_gu_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
+                                                     const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_tok,
+-                                                    const uint8_t* __restrict__ xq, uint8_t* __restrict__ hq) {
++                                                    const uint8_t* __restrict__ xq, uint8_t* __restrict__ hq, int ffs) {
+     const int g = blockIdx.y;
+     if (g >= *n_groups) return;
+     const int e0 = grp_start[g], cnt = grp_start[g + 1] - e0;
+@@ -315,9 +323,9 @@
+         }
+         __syncthreads();
+         const int row0 = blockIdx.x * 32 + warp * 4;
+-        if (c == 1) q8p_gu_rows<1>(blob, row0, lane, warp * 4, c, xs, xd, hb);
+-        else if (c == 2) q8p_gu_rows<2>(blob, row0, lane, warp * 4, c, xs, xd, hb);
+-        else q8p_gu_rows<4>(blob, row0, lane, warp * 4, c, xs, xd, hb);
++        if (c == 1) q8p_gu_rows<1>(blob, ffs, row0, lane, warp * 4, c, xs, xd, hb);
++        else if (c == 2) q8p_gu_rows<2>(blob, ffs, row0, lane, warp * 4, c, xs, xd, hb);
++        else q8p_gu_rows<4>(blob, ffs, row0, lane, warp * 4, c, xs, xd, hb);
+         __syncthreads();
+         if (warp < c) {   // warp e quantizes entry e's 32 intermediates of this block: ggml quantize_row_q8_1
+             const float v = hb[warp][lane];
+@@ -326,7 +334,7 @@
+             const float id = d != 0.0f ? 1.0f / d : 0.0f;
+             const int q = (int) roundf(v * id);
+             float sum = q8p_wsum((float) q);
+-            uint8_t* blk = hq + ((size_t) (e0 + base + warp) * (Q8P_FF / 32) + blockIdx.x) * 36;
++            uint8_t* blk = hq + ((size_t) (e0 + base + warp) * (ffs / 32) + blockIdx.x) * 36;
+             blk[4 + lane] = (uint8_t) (int8_t) q;
+             if (lane == 0) {
+                 reinterpret_cast<__half*>(blk)[0] = __float2half(d);
+@@ -343,7 +351,7 @@
+ // q8p_bench on one GM107 (3 experts, 5 entries): 74.5 us against 127.5 us for the warp-per-row kernel it replaces.
+ __global__ void __launch_bounds__(256) q8p_down_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
+                                                       const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_dst,
+-                                                      const uint8_t* __restrict__ hq, float* __restrict__ out) {
++                                                      const uint8_t* __restrict__ hq, float* __restrict__ out, int ffs) {
+     const int g = blockIdx.y;
+     if (g >= *n_groups) return;
+     const int e0 = grp_start[g], cnt = grp_start[g + 1] - e0;
+@@ -355,20 +363,20 @@
+     const int row = blockIdx.x * 256 + threadIdx.x;
+     for (int base = 0; base < cnt; base += Q8P_E) {
+         const int c = min(Q8P_E, cnt - base);
+-        for (int i = threadIdx.x; i < c * (Q8P_FF / 4); i += 256) {
+-            const int e = i / (Q8P_FF / 4), w = i % (Q8P_FF / 4);
+-            const uint8_t* blk = hq + ((size_t) (e0 + base + e) * (Q8P_FF / 32) + (w >> 3)) * 36;
++        for (int i = threadIdx.x; i < c * (ffs / 4); i += 256) {
++            const int e = i / (ffs / 4), w = i % (ffs / 4);
++            const uint8_t* blk = hq + ((size_t) (e0 + base + e) * (ffs / 32) + (w >> 3)) * 36;
+             hs[e][w] = *reinterpret_cast<const uint32_t*>(blk + 4 + (w & 7) * 4);
+         }
+-        if (threadIdx.x < c * (Q8P_FF / 32)) {
+-            const int e = threadIdx.x / (Q8P_FF / 32), b = threadIdx.x % (Q8P_FF / 32);
+-            hd[e][b] = __half2float(*reinterpret_cast<const __half*>(hq + ((size_t) (e0 + base + e) * (Q8P_FF / 32) + b) * 36));
++        if (threadIdx.x < c * (ffs / 32)) {
++            const int e = threadIdx.x / (ffs / 32), b = threadIdx.x % (ffs / 32);
++            hd[e][b] = __half2float(*reinterpret_cast<const __half*>(hq + ((size_t) (e0 + base + e) * (ffs / 32) + b) * 36));
+         }
+         __syncthreads();
+         float acc[Q8P_E];
+ #pragma unroll
+         for (int e = 0; e < Q8P_E; ++e) acc[e] = 0.0f;
+-        for (int b = 0; b < Q8P_FF / 32; ++b) {
++        for (int b = 0; b < ffs / 32; ++b) {
+             int t[Q8P_E];
+ #pragma unroll
+             for (int e = 0; e < Q8P_E; ++e) t[e] = 0;
+@@ -393,32 +401,36 @@
+ }  // namespace
+ 
+ void q8p_expert_grouped(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok,
+-                        int groups, const void* x_q8_1, void* scratch, float* out, void* stream) {
++                        int groups, const void* x_q8_1, void* scratch, float* out, void* stream, int ffs) {
+     if (groups <= 0) return;
+     cudaStream_t s = (cudaStream_t) stream;
+-    q8p_gu_kernel<<<dim3(Q8P_FF / 32, (unsigned) groups), 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, static_cast<const uint8_t*>(x_q8_1), static_cast<uint8_t*>(scratch));
+-    q8p_down_kernel<<<dim3(Q8P_H / 256, (unsigned) groups), 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, static_cast<const uint8_t*>(scratch), out);
++    q8p_gu_kernel<<<dim3(ffs / 32, (unsigned) groups), 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, static_cast<const uint8_t*>(x_q8_1), static_cast<uint8_t*>(scratch), ffs);
++    q8p_down_kernel<<<dim3(Q8P_H / 256, (unsigned) groups), 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, static_cast<const uint8_t*>(scratch), out, ffs);
+ }
+ 
+-// The host side of the layout: one GGUF expert blob (Q8_0 rows: gate, up, down; a block is fp16 d + 32 int8) -> the planar slot above.
+-void q8p_relayout(const uint8_t* blob, size_t up_off, size_t down_off, uint8_t* dst) {
+-    auto rows = [&](const uint8_t* src, int n_rows, int n_cols, uint8_t* q, uint8_t* d) {
+-        const int nb = n_cols / 32;
+-        for (int r = 0; r < n_rows; ++r)
++// The host side of the layout: one GGUF expert blob (Q8_0 rows: gate, up, down; a block is fp16 d + 32 int8) -> the planar slot above, or
++// (patch 0010) slice `slice` of `nslices` of it: intermediate rows [slice * ffs, (slice + 1) * ffs) of gate and up, and the down weights of those inputs.
++void q8p_relayout(const uint8_t* blob, size_t up_off, size_t down_off, uint8_t* dst, int slice, int nslices) {
++    const int ffs = Q8P_FF / nslices, r0 = slice * ffs;
++    auto rows = [&](const uint8_t* src, uint8_t* q, uint8_t* d) {   // ffs rows of 2048 from row r0
++        const int nb = Q8P_H / 32;
++        for (int r = 0; r < ffs; ++r)
+             for (int b = 0; b < nb; ++b) {
+-                const uint8_t* blk = src + ((size_t) r * nb + b) * 34;
++                const uint8_t* blk = src + ((size_t) (r0 + r) * nb + b) * 34;
+                 std::memcpy(d + ((size_t) r * nb + b) * 2, blk, 2);
+-                std::memcpy(q + (size_t) r * n_cols + (size_t) b * 32, blk + 2, 32);
++                std::memcpy(q + (size_t) r * Q8P_H + (size_t) b * 32, blk + 2, 32);
+             }
+     };
+-    rows(blob, Q8P_FF, Q8P_H, dst, dst + Q8P_SG);
+-    rows(blob + up_off, Q8P_FF, Q8P_H, dst + Q8P_UP, dst + Q8P_SU);
+-    // down: transposed (patch 0007): word w of row r at [w][r], block scale b of row r at [b][r]
++    rows(blob, dst, dst + Q8P_SG);
++    rows(blob + up_off, dst + Q8P_UP, dst + Q8P_SU);
++    // down, transposed: word w of output row r at [w][r], block scale b of row r at [b][r], for the slice's input blocks only
++    const int b0 = r0 / 32, nbs = ffs / 32;
+     for (int r = 0; r < Q8P_H; ++r)
+-        for (int b = 0; b < Q8P_FF / 32; ++b) {
+-            const uint8_t* blk = blob + down_off + ((size_t) r * (Q8P_FF / 32) + b) * 34;
++        for (int b = 0; b < nbs; ++b) {
++            const uint8_t* blk = blob + down_off + ((size_t) r * (Q8P_FF / 32) + (b0 + b)) * 34;
+             std::memcpy(dst + Q8P_SD + ((size_t) b * Q8P_H + r) * 2, blk, 2);
+             for (int k = 0; k < 8; ++k) std::memcpy(dst + Q8P_DOWN + ((size_t) (b * 8 + k) * Q8P_H + r) * 4, blk + 2 + k * 4, 4);
+         }
+ }
++size_t q8p_slot_bytes(int nslices) { const int ffs = Q8P_FF / nslices; return Q8P_SD + (size_t) (ffs / 32) * Q8P_H * 2; }
+ }  // namespace strata::kernels
+--- /tmp/remote_experts.hpp.orig	2026-12-10 00:15:58.564773105 -0500
++++ include/strata/core/remote_experts.hpp	2026-12-10 00:15:58.580792146 -0500
+@@ -84,6 +84,7 @@
+     float* z_x_ = nullptr;     ///< h_x_ as the helper GPU sees it (zero-copy: no input copy per layer)
+     float* z_out_ = nullptr;   ///< h_out_ as the helper GPU sees it (zero-copy: no result copy)
+     bool zero_copy_ = false;
++    int q8s_slice_ = -1;       ///< HomeAI patch 0010 (STRATA_REMOTE_Q8S): which slice of every expert this helper holds; -1 = whole experts
+     float* d_out_ = nullptr;
+     uint8_t* d_q8_ = nullptr;
+     float* d_scales_ = nullptr;
+--- /tmp/generate.cpp.p2	2026-12-10 00:15:58.565837062 -0500
++++ src/program/generate.cpp	2026-12-10 00:15:58.589347518 -0500
+@@ -10545,7 +10545,11 @@
+                                  "%zu other pairs to fill CUDA1..3\n", profile.size(), ranked.size() - profile.size());
+         }
+         std::array<std::vector<std::pair<int32_t, int32_t>>, 4> by_device;
+-        if (multi_remote) {
++        const char* q8s_env = std::getenv("STRATA_REMOTE_Q8S");
++        if (q8s_env != nullptr && std::atoi(q8s_env) > 1) {   // HomeAI patch 0010: sliced experts - every helper holds a slice of the SAME experts
++            for (auto& v : by_device) v = ranked;
++            std::fprintf(stderr, "strata generate: STRATA_REMOTE_Q8S=%s: every helper GPU holds one slice of every listed expert (HomeAI patch 0010)\n", q8s_env);
++        } else if (multi_remote) {
+             // Either stripe experts for parallel GPU work, or give each layer one
+             // secondary GPU to reduce switches and transfers over shared USB4.
+             std::vector<uint8_t> assigned((size_t) g.n_layers * (size_t) g.n_expert, 0);

@@ -1,0 +1,73 @@
+--- /tmp/remote_expert_opt.cu.p10	2026-12-10 01:12:08.342953297 -0500
++++ src/core/remote_expert_opt.cu	2026-12-10 01:12:08.352184394 -0500
+@@ -259,9 +259,12 @@
+ // intermediate rows of one expert (= one 32-value q8_1 block of h); a warp does 4 of them, TWO AT A TIME (four independent load chains), and the
+ // inner loop is compiled for 1, 2 or 4 entries so it carries no per-entry test.  q8p_bench on one GM107 (3 experts, 5 entries): 119.7 us against
+ // 142.2 us for the first form (one row at a time, a test per entry).
+-template <int EC>
+-__device__ __forceinline__ void q8p_gu_rows(const uint8_t* blob, int ffs, int row0, int lane, int slot0, int c, const uint32_t (*xs)[Q8P_H / 4],
++// (patch 0011) FFS, the slot's intermediate rows, is a template parameter: as a run-time argument (patch 0010) every row address cost a multiply
++// and the whole-expert path lost ~8% (s3-07: 101.2 -> 93.6 tok/s).
++template <int EC, int FFS>
++__device__ __forceinline__ void q8p_gu_rows(const uint8_t* blob, int row0, int lane, int slot0, int c, const uint32_t (*xs)[Q8P_H / 4],
+                                             const float (*xd)[Q8P_H / 32], float (*hb)[32]) {
++    constexpr int ffs = FFS;
+     for (int rr = 0; rr < 4; rr += 2) {
+         float ag[2][EC], au[2][EC];
+ #pragma unroll
+@@ -295,9 +298,11 @@
+     }
+ }
+ 
++template <int FFS>
+ __global__ void __launch_bounds__(256) q8p_gu_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
+                                                     const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_tok,
+-                                                    const uint8_t* __restrict__ xq, uint8_t* __restrict__ hq, int ffs) {
++                                                    const uint8_t* __restrict__ xq, uint8_t* __restrict__ hq) {
++    constexpr int ffs = FFS;
+     const int g = blockIdx.y;
+     if (g >= *n_groups) return;
+     const int e0 = grp_start[g], cnt = grp_start[g + 1] - e0;
+@@ -323,9 +328,9 @@
+         }
+         __syncthreads();
+         const int row0 = blockIdx.x * 32 + warp * 4;
+-        if (c == 1) q8p_gu_rows<1>(blob, ffs, row0, lane, warp * 4, c, xs, xd, hb);
+-        else if (c == 2) q8p_gu_rows<2>(blob, ffs, row0, lane, warp * 4, c, xs, xd, hb);
+-        else q8p_gu_rows<4>(blob, ffs, row0, lane, warp * 4, c, xs, xd, hb);
++        if (c == 1) q8p_gu_rows<1, FFS>(blob, row0, lane, warp * 4, c, xs, xd, hb);
++        else if (c == 2) q8p_gu_rows<2, FFS>(blob, row0, lane, warp * 4, c, xs, xd, hb);
++        else q8p_gu_rows<4, FFS>(blob, row0, lane, warp * 4, c, xs, xd, hb);
+         __syncthreads();
+         if (warp < c) {   // warp e quantizes entry e's 32 intermediates of this block: ggml quantize_row_q8_1
+             const float v = hb[warp][lane];
+@@ -349,9 +354,11 @@
+ // (a word = 4 consecutive inputs of one output row) and the scales as [input block][row], so a warp's loads are contiguous and no shuffle is
+ // needed; the int8 products of a 32-input block are summed as an integer, one FMA per block.  grid (8, groups), 256 threads.
+ // q8p_bench on one GM107 (3 experts, 5 entries): 74.5 us against 127.5 us for the warp-per-row kernel it replaces.
++template <int FFS>
+ __global__ void __launch_bounds__(256) q8p_down_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
+                                                       const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_dst,
+-                                                      const uint8_t* __restrict__ hq, float* __restrict__ out, int ffs) {
++                                                      const uint8_t* __restrict__ hq, float* __restrict__ out) {
++    constexpr int ffs = FFS;
+     const int g = blockIdx.y;
+     if (g >= *n_groups) return;
+     const int e0 = grp_start[g], cnt = grp_start[g + 1] - e0;
+@@ -404,8 +411,14 @@
+                         int groups, const void* x_q8_1, void* scratch, float* out, void* stream, int ffs) {
+     if (groups <= 0) return;
+     cudaStream_t s = (cudaStream_t) stream;
+-    q8p_gu_kernel<<<dim3(ffs / 32, (unsigned) groups), 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, static_cast<const uint8_t*>(x_q8_1), static_cast<uint8_t*>(scratch), ffs);
+-    q8p_down_kernel<<<dim3(Q8P_H / 256, (unsigned) groups), 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, static_cast<const uint8_t*>(scratch), out, ffs);
++    const auto* xq = static_cast<const uint8_t*>(x_q8_1);
++    auto* hq = static_cast<uint8_t*>(scratch);
++    const dim3 gg((unsigned) (ffs / 32), (unsigned) groups), gd(Q8P_H / 256, (unsigned) groups);
++#define Q8P_LAUNCH(F) q8p_gu_kernel<F><<<gg, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, xq, hq); q8p_down_kernel<F><<<gd, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, out)
++    if (ffs == 512) { Q8P_LAUNCH(512); }
++    else if (ffs == 256) { Q8P_LAUNCH(256); }
++    else { Q8P_LAUNCH(128); }
++#undef Q8P_LAUNCH
+ }
+ 
+ // The host side of the layout: one GGUF expert blob (Q8_0 rows: gate, up, down; a block is fp16 d + 32 int8) -> the planar slot above, or

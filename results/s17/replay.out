@@ -1,0 +1,11 @@
+held-out conversations 47 train/test split by conversation; observe 16 tokens, score next 32
+global distinct helper groups/layer, experts replaced [10.178  0.   ]
+heavy-spill distinct helper groups/layer, experts replaced [ 10.322 212.085]
+nearest-4 distinct helper groups/layer, experts replaced [  8.261 669.489]
+first-16 distinct helper groups/layer, experts replaced [  6.083 936.383]
+bounded-64 distinct helper groups/layer, experts replaced [ 9.082 64.   ]
+oracle distinct helper groups/layer, experts replaced [1.204000e+00 1.225426e+03]
+prefetch single expert per layer, previous window vs fixed top miss hit rates [0.45897606 0.11615691]
+two-pair total group evaluations, fixed / previous overlap / hindsight [1559.         1548.79090909 1540.92727273]
+four future windows: group uses per one predicted weight upload 1.5980851063829788
+same-window cross-layer predictor vs fixed top miss hit rate [0.50906983 0.11606656]

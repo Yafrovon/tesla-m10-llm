@@ -1,0 +1,254 @@
+--- engine.orig/src/program/generate.cpp	2026-12-09 19:32:36.621979800 -0500
++++ engine/src/program/generate.cpp	2026-12-09 19:33:26.151423200 -0500
+@@ -916,8 +916,8 @@
+     /// true is that the ADMISSION POLICY gave every slot to the first position, which is why the earlier
+     /// measurement found nothing - see `expert_cache_per_layer`.
+     int expert_cache = 0;
+-    std::array<int, 3> expert_cache_remote{}; ///< CUDA1..3 slots; CUDA0 keeps dense/state/MTP
+-    std::array<bool, 3> expert_cache_remote_auto{};
++    std::array<int, 4> expert_cache_remote{}; ///< CUDA1..4 slots (HomeAI: 4 helpers, was 3); CUDA0 keeps dense/state/MTP
++    std::array<bool, 4> expert_cache_remote_auto{};
+     bool remote_expert_opt = false; ///< optional optimization of the existing remote-expert decode path
+     std::string expert_cache_remote_placement = "stripe"; ///< stripe experts or assign complete layers to CUDA1..3
+     bool expert_cache_cpu_order = false;
+@@ -4155,7 +4155,7 @@
+             const std::string v = next("--expert-cache");
+             o.expert_cache = (v == "auto") ? -1 : std::atoi(v.c_str());
+         }
+-        else if (a == "--expert-cache-device1" || a == "--expert-cache-device2" || a == "--expert-cache-device3") {
++        else if (a == "--expert-cache-device1" || a == "--expert-cache-device2" || a == "--expert-cache-device3" || a == "--expert-cache-device4") {
+             const size_t r = (size_t) (a.back() - '1');
+             const std::string v = next(a.c_str());
+             o.expert_cache_remote_auto[r] = v == "auto";
+@@ -4835,7 +4835,7 @@
+             const char* pv = std::getenv("STRATA_PRIMARY_DEVICE");
+             const int primary = pv != nullptr && std::atoi(pv) > 0 ? std::atoi(pv) : 0;
+             bool several = !o.layer_split.empty() || o.peer_device >= 1;
+-            for (int r = 0; r < 3; ++r) several = several || o.expert_cache_remote[(size_t) r] > 0 || o.expert_cache_remote_auto[(size_t) r];
++            for (int r = 0; r < 4; ++r) several = several || o.expert_cache_remote[(size_t) r] > 0 || o.expert_cache_remote_auto[(size_t) r];
+             int n_dev = 0;
+             if (cudaGetDeviceCount(&n_dev) != cudaSuccess) n_dev = 0;
+             (void) cudaGetLastError();
+@@ -5079,7 +5079,7 @@
+         return 2;
+     }
+     const bool remote_caches = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 ||
+-                               o.expert_cache_remote[2] > 0;
++                               o.expert_cache_remote[2] > 0 || o.expert_cache_remote[3] > 0;
+     // A layer split keeps the resident RAM mode: every stage's GPU cache is left out of the RAM copy, and an adaptive
+     // swap copies an evicted expert back from the card that owns its layer (resident_stage_swaps).
+     // The helper-GPU caches are allowed beside the resident RAM mode too: their experts are left out of the RAM copy
+@@ -5088,16 +5088,16 @@
+     // RemoteExpertOpt::adapt's resident table).  Measured on RX 6800 + RX 6600, Windows (docs/SECOND_GPU.md).
+     // the helper-GPU expert caches (--expert-cache-remote, docs/SECOND_GPU.md): CUDA1..3 on one GPU; with a layer
+     // split, the visible GPUs no stage runs on, in order
+-    int remote_dev[3] = {1, 2, 3};
++    int remote_dev[4] = {1, 2, 3, 4};
+     if (primary_device != 0) {
+         // STRATA_PRIMARY_DEVICE: the helpers are the visible devices except the primary, in order
+         int n_vis = 1;
+         if (cudaGetDeviceCount(&n_vis) != cudaSuccess || n_vis < 1) n_vis = 1;
+         cudaGetLastError();
+         int k = 0;
+-        for (int d = 0; d < n_vis && k < 3; ++d)
++        for (int d = 0; d < n_vis && k < 4; ++d)
+             if (d != primary_device) remote_dev[k++] = d;
+-        for (; k < 3; ++k) remote_dev[k] = -1;
++        for (; k < 4; ++k) remote_dev[k] = -1;
+     }
+     if (multi_gpu) {
+         if (o.expert_profile.empty()) {
+@@ -5162,7 +5162,7 @@
+         if (cudaGetDeviceCount(&n_vis) != cudaSuccess || n_vis < 1) n_vis = 1;
+         cudaGetLastError();
+         int next_free = 1;
+-        for (int r = 0; r < 3; ++r) {
++        for (int r = 0; r < 4; ++r) {
+             if (o.expert_cache_remote[(size_t) r] <= 0) continue;
+             while (next_free < n_vis &&
+                    std::find(split_devs.begin(), split_devs.end(), next_free) != split_devs.end()) ++next_free;
+@@ -5184,7 +5184,7 @@
+         // card would otherwise fail later with "invalid device function")
+         std::vector<int> used{primary_device};   // STRATA_PRIMARY_DEVICE: the primary is not always 0
+         if (multi_gpu) used.insert(used.end(), split_devs.begin(), split_devs.end());
+-        for (int r = 0; r < 3; ++r)
++        for (int r = 0; r < 4; ++r)
+             if (o.expert_cache_remote[(size_t) r] > 0) used.push_back(remote_dev[r]);
+         for (const int d : used) {
+             if (const std::string why = strata::core::gpu_arch_problem(d); !why.empty()) {
+@@ -5495,7 +5495,8 @@
+         o.pool_workers < 0 || std::any_of(o.expert_cache_remote.begin(), o.expert_cache_remote.end(),
+                                            [](int slots) { return slots < 0; }) ||
+         (o.expert_cache_remote[1] > 0 && o.expert_cache_remote[0] == 0) ||
+-        (o.expert_cache_remote[2] > 0 && o.expert_cache_remote[1] == 0)) {
++        (o.expert_cache_remote[2] > 0 && o.expert_cache_remote[1] == 0) ||
++        (o.expert_cache_remote[3] > 0 && o.expert_cache_remote[2] == 0)) {
+         std::fprintf(stderr, "strata generate: invalid sampling or resource parameter\n");
+         return 2;
+     }
+@@ -5757,7 +5758,7 @@
+     // and a new context then fails with cudaErrorMemoryAllocation (CUDA2: "cudaSetDevice(2) failed: out of memory").
+     const char* early_env = std::getenv("STRATA_EARLY_REMOTE_CONTEXTS");
+     const bool early_remote = early_env && early_env[0] == '1';
+-    for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0 && (r == 0 || early_remote)) {
++    for (int r = 0; r < 4; ++r) if (o.expert_cache_remote[(size_t) r] > 0 && (r == 0 || early_remote)) {
+         // Keep CUDA1's proven startup order: initialise its context before
+         // allocating GPU0 weights or mapping the large host expert arena.
+         double free_gib = 0;
+@@ -6722,7 +6723,7 @@
+         std::vector<std::pair<int32_t, int32_t>> prof;
+         int64_t pslots = 0;
+         std::string perr;
+-        const bool remote = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
++        const bool remote = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0 || o.expert_cache_remote[3] > 0;
+         if (remote || o.expert_profile.empty() ||
+             !strata::core::read_expert_profile(o.expert_profile, g.n_layers, g.n_expert, prof, pslots, perr)) {
+             std::fprintf(stderr, "strata generate: --split-skip-if-fits: %s; the split stays\n",
+@@ -6841,7 +6842,7 @@
+ #else
+         on = false;
+ #endif
+-        const bool helpers_a = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
++        const bool helpers_a = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0 || o.expert_cache_remote[3] > 0;
+         if (on && o.draft == "dflash2" && !o.draft_auto && o.draft_fallback != "mtp")
+             std::fprintf(stderr, "strata generate: --pipeline-windows is off by default here: DFlash2 drafts from the finished window's taps on "
+                                  "every stage (--draft mtp keeps the pipeline)\n");
+@@ -6853,7 +6854,7 @@
+                                  "(--pipeline-windows 0 or STRATA_PIPELINE_AUTO=0 turns it off)\n", split_devs.size() + 1);
+     }
+     if (o.pipeline_windows > 0) {
+-        const bool helpers = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
++        const bool helpers = o.expert_cache_remote[0] > 0 || o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0 || o.expert_cache_remote[3] > 0;
+         const char* off = !o.serve ? "it needs --serve"
+                         : split_same ? "it needs each stage of the layer split on its own GPU"
+                         : !multi_gpu ? "it needs a layer split on two GPUs"
+@@ -8831,7 +8832,7 @@
+     }
+     // Create the additional contexts after MTP has secured CUDA0 memory, but
+     // before the host arena maps its expert pages into their address spaces.
+-    for (int r = 1; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0 && !early_remote) {
++    for (int r = 1; r < 4; ++r) if (o.expert_cache_remote[(size_t) r] > 0 && !early_remote) {
+         double free_gib = 0;
+         if (!strata::core::RemoteExperts::preflight(remote_dev[r], free_gib, err)) {
+             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+@@ -10511,10 +10512,10 @@
+         }
+     }
+ 
+-    std::array<strata::core::RemoteExperts, 3> remote_experts;
++    std::array<strata::core::RemoteExperts, 4> remote_experts;
+     std::unique_ptr<strata::core::RemoteExpertOpt> remote_opt;
+     if (o.remote_expert_opt && o.expert_cache_remote[0] > 0) remote_opt = std::make_unique<strata::core::RemoteExpertOpt>();
+-    const bool multi_remote = o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0;
++    const bool multi_remote = o.expert_cache_remote[1] > 0 || o.expert_cache_remote[2] > 0 || o.expert_cache_remote[3] > 0;
+     if (o.expert_cache_remote[0] > 0) {
+         if (o.expert_cache <= 0 || profile.empty() || o.no_pool) {
+             std::fprintf(stderr, "strata generate: remote experts need --expert-profile, "
+@@ -10543,12 +10544,12 @@
+             std::fprintf(stderr, "strata generate: remote ranking: %zu profiled pairs, "
+                                  "%zu other pairs to fill CUDA1..3\n", profile.size(), ranked.size() - profile.size());
+         }
+-        std::array<std::vector<std::pair<int32_t, int32_t>>, 3> by_device;
++        std::array<std::vector<std::pair<int32_t, int32_t>>, 4> by_device;
+         if (multi_remote) {
+             // Either stripe experts for parallel GPU work, or give each layer one
+             // secondary GPU to reduce switches and transfers over shared USB4.
+             std::vector<uint8_t> assigned((size_t) g.n_layers * (size_t) g.n_expert, 0);
+-            const int devices = 1 + (o.expert_cache_remote[1] > 0) + (o.expert_cache_remote[2] > 0);
++            const int devices = 1 + (o.expert_cache_remote[1] > 0) + (o.expert_cache_remote[2] > 0) + (o.expert_cache_remote[3] > 0);
+             int next = 0;
+             for (const auto& pair : ranked) {
+                 if (pair.first < 0 || pair.first >= g.n_layers || pair.second < 0 || pair.second >= g.n_expert ||
+@@ -10585,7 +10586,7 @@
+             for (const auto& pr : st->profile)
+                 if (st->cache.slot_of(pr.first, pr.second) >= 0)
+                     claimed[(size_t) pr.first * (size_t) g.n_expert + (size_t) pr.second] = 1;
+-        for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0) {
++        for (int r = 0; r < 4; ++r) if (o.expert_cache_remote[(size_t) r] > 0) {
+             if (remote_opt) remote_opt->attach(remote_experts[(size_t) r]);
+             if (!remote_experts[(size_t) r].open(remote_dev[r], o.expert_cache_remote[(size_t) r],
+                      g.n_layers, g.n_expert, by_device[(size_t) r], xcache, *srcp, claimed, err,
+@@ -10630,7 +10631,7 @@
+             if (drive.d.remote[r]->holds(l, e)) return true;
+         return false;
+     };
+-    for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
++    for (int r = 0; r < 4; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
+         drive.d.remote[drive.d.remote_count++] = &remote_experts[(size_t) r];
+     drive.d.peer = peer.valid() ? &peer : nullptr;
+     drive.d.hit_cpu_order = o.expert_cache_cpu_order;
+@@ -12332,7 +12333,7 @@
+                     if (st->cache.slot_of(l, e) >= 0) stage_pairs.emplace_back((int32_t) l, (int32_t) e);
+         // A helper GPU's experts are left out of the RAM copy as a stage's are - the RAM
+         // that duplication would take goes to colder experts instead.
+-        for (int r = 0; r < 3; ++r) {
++        for (int r = 0; r < 4; ++r) {
+             if (o.expert_cache_remote[(size_t) r] <= 0) continue;
+             for (int64_t l = 0; l < g.n_layers; ++l)
+                 for (int64_t e = 0; e < g.n_expert; ++e)
+@@ -16714,7 +16715,7 @@
+                 slots_all += (int64_t) st->cache.slots();
+                 mib_all += (int64_t) (st->cache.bytes() >> 20);
+             }
+-            for (int r = 0; r < 3; ++r)
++            for (int r = 0; r < 4; ++r)
+                 if (o.expert_cache_remote[(size_t) r] > 0) {
+                     slots_all += remote_experts[(size_t) r].resident();
+                     mib_all += (int64_t) (remote_experts[(size_t) r].gib() * 1024.0);
+@@ -19710,13 +19711,13 @@
+             bool bad = false;
+             for (int64_t t : ids) bad = bad || t < 0 || t >= n_vocab;
+             if (bad) { std::printf("ERR a token id is outside the vocabulary\n"); continue; }
+-            std::array<int64_t, 3> remote_before{};
+-            std::array<int64_t, 3> launches_before{};
+-            std::array<uint64_t, 3> compact_before{}, full_before{};
++            std::array<int64_t, 4> remote_before{};
++            std::array<int64_t, 4> launches_before{};
++            std::array<uint64_t, 4> compact_before{}, full_before{};
+             // ms_begin/ms_wait are cumulative since boot; the log line used to print them next to per-request deltas,
+             // so the host time read as if it belonged to this request.  Take deltas here like every other column.
+-            std::array<double, 3> begin_before{}, wait_before{};
+-            for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
++            std::array<double, 4> begin_before{}, wait_before{};
++            for (int r = 0; r < 4; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
+             {
+                 remote_before[(size_t) r] = remote_experts[(size_t) r].computed();
+                 launches_before[(size_t) r] = remote_experts[(size_t) r].launched_layers();
+@@ -21732,7 +21733,7 @@
+                     s.pcie_dma = o.pcie_mode == "dma";
+                     // (--remote-expert-opt works only through a helper cache, so without one it does not count)
+                     s.helper_caches = prefill_src != srcp;
+-                    for (int r = 0; r < 3; ++r) s.helper_caches |= o.expert_cache_remote[(size_t) r] > 0;
++                    for (int r = 0; r < 4; ++r) s.helper_caches |= o.expert_cache_remote[(size_t) r] > 0;
+                     s.staged_source = srcp == &src && src.stages_blobs();
+                     s.other_source = srcp != &src && srcp != &arena_src;
+                     if (const char* why = strata::program::concurrent_read_off(s)) {
+@@ -24645,7 +24646,7 @@
+                                      "of %lld windows\n", (long long) t2_rej[0], (long long) t2_hit[0], (long long) t2_rej[1],
+                              (long long) t2_hit[1], (long long) t2_rej[2], (long long) t2_hit[2], (long long) t2_rej[3],
+                              (long long) t2_hit[3], (long long) dec_windows);
+-            for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
++            for (int r = 0; r < 4; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
+                 std::fprintf(stderr, "strata serve: CUDA%d: %lld expert entries, %lld active layer launches, %.1f MiB returned "
+                                      "(%.1f MiB with full rows) in this request; host %.0f ms staging+launching, %.0f ms "
+                                      "waiting for it in this request\n", r + 1,
+@@ -26228,7 +26229,7 @@
+                         "  pool phases", wp / per, dr / per, rp / per);
+         }
+         std::printf("%-24s %lld blobs read\n", "  expert blobs", (long long) srcp->reads());
+-        for (int r = 0; r < 3; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
++        for (int r = 0; r < 4; ++r) if (o.expert_cache_remote[(size_t) r] > 0)
+             std::printf("  CUDA%d experts           %lld routed entries computed\n",
+                         r + 1, (long long) remote_experts[(size_t) r].computed());
+         // ---- **R4's DISPATCH MEASUREMENT: h, ON THE ENGINE'S OWN ROUTING.**  No offline trace, no corpus
+--- engine.orig/include/strata/core/expert_source.hpp	2026-12-09 19:32:36.645790200 -0500
++++ engine/include/strata/core/expert_source.hpp	2026-12-09 19:33:26.151926800 -0500
+@@ -527,7 +527,7 @@
+     strata::kernels::cpu::ExpertPool* pool = nullptr;
+     ExpertSource* src = nullptr;
+     RouterLookahead* lookahead = nullptr;   ///< CS-T: warms the next layer's predicted file-tier experts
+-    RemoteExperts* remote[3] = {}; ///< optional CUDA1..3 tiers for otherwise CPU-served rows
++    RemoteExperts* remote[4] = {}; ///< optional CUDA1..3 tiers for otherwise CPU-served rows
+     int remote_count = 0;
+     int64_t n_expert = strata::kernels::cpu::NE;
+ 

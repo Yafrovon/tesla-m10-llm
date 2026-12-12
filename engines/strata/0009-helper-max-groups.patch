@@ -1,0 +1,18 @@
+--- /tmp/remote_experts.cpp.p8	2026-12-09 22:54:43.540854839 -0500
++++ src/core/remote_experts.cpp	2026-12-09 22:54:43.550008270 -0500
+@@ -313,10 +313,14 @@
+             (primary_res && primary_res[(size_t) layer * (size_t) n_expert_ + (size_t) e] >= 0)) continue;
+         const int32_t slot = cache_.slot_of(layer, e);
+         if (slot < 0) continue;
+-        owned_[(size_t) i] = 1;
+         int32_t group = -1;
+         for (size_t g = 0; g < group_id_.size(); ++g)
+             if (group_id_[g] == e) { group = (int32_t) g; break; }
++        // HomeAI patch 0009: STRATA_REMOTE_MAX_GROUPS=N - this helper takes at most N distinct experts of a layer launch; the rest stay
++        // with the CPU pool (which holds every expert in RAM and is otherwise idle when the helpers are full), so the layer waits less for the helper.
++        static const int max_groups = [] { const char* v = std::getenv("STRATA_REMOTE_MAX_GROUPS"); return v ? std::atoi(v) : 0; }();
++        if (group < 0 && max_groups > 0 && (int) group_id_.size() >= max_groups) continue;
++        owned_[(size_t) i] = 1;
+         if (group < 0) {
+             group = (int32_t) group_id_.size();
+             group_id_.push_back(e);

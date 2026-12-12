@@ -1,0 +1,30 @@
+--- a/engine/src/core/native_head.cpp
++++ b/engine/src/core/native_head.cpp
+@@ -261,9 +261,24 @@
+         type_ = (int) tensor->type;
+         if (type_ == 14 && strata::kernels::native_q6_k_packed_enabled())   // STRATA_Q6_PACKED=1
+             strata::kernels::native_q6_k_pack(weights_, n_in_, n_out_, "output head");
+-        if (type_ == 8)   // STRATA_Q8_SM60=1 (a no-op otherwise); the MTP draft head reads the same matrix
+-            strata::kernels::native_q8_0_sm60_pack(weights_, n_in_, n_out_, "output head");
+-        if (host_ == nullptr && (type_ == 8 || type_ == 14) && strata::kernels::vhead_bitplane_enabled() &&
++        // HomeAI patch b450-0001: STRATA_Q8_HEAD_INPLACE=1 - repack the Q8_0 head in place (no second 515 MiB copy on an 8 GB card).
++        // Only for a head that lives whole in VRAM on this card; the GGUF blocks are gone afterwards, so the bit-plane head is not built.
++        static const bool head_inplace = [] { const char* v = std::getenv("STRATA_Q8_HEAD_INPLACE"); return v && v[0] == '1'; }();
++        bool head_in_place = false;
++        if (type_ == 8) {   // STRATA_Q8_SM60=1 (a no-op otherwise); the MTP draft head reads the same matrix
++            // (v2) only with STRATA_DF2_HEAD=native: the MTP drafter and DFlash2's pruned draft head gather GGUF-layout rows from this matrix
++            // (measured: 0 of 1,582 drafts kept with the pruned head over an in-place head, experiments/strata-q8 b450-15)
++            const char* df2h = std::getenv("STRATA_DF2_HEAD");
++            const bool rows_unread = df2h != nullptr && std::strcmp(df2h, "native") == 0;
++            if (head_inplace && !rows_unread)
++                std::fprintf(stderr, "strata q8 sm60: STRATA_Q8_HEAD_INPLACE=1 ignored: it needs STRATA_DF2_HEAD=native (a draft head gathered from the head's rows reads the GGUF layout)\n");
++            if (head_inplace && rows_unread && host_ == nullptr && !is_split() && std::getenv("STRATA_Q8_SM60") != nullptr) {
++                head_in_place = strata::kernels::native_q8_0_sm60_pack_in_place(weights_, n_in_, n_out_, "output head");
++                if (head_in_place) std::fprintf(stderr, "strata q8 sm60: output head repacked in place (STRATA_Q8_HEAD_INPLACE=1, +0 MiB VRAM)\n");
++            } else
++                strata::kernels::native_q8_0_sm60_pack(weights_, n_in_, n_out_, "output head");
++        }
++        if (!head_in_place && host_ == nullptr && (type_ == 8 || type_ == 14) && strata::kernels::vhead_bitplane_enabled() &&
+             !(type_ == 14 && strata::kernels::native_q6_k_packed_enabled())) {
+             size_t free_b = 0, total_b = 0;
+             // Require >= 1.5 GiB VRAM headroom so small-VRAM cards keep their expert slots.

@@ -1,0 +1,37 @@
+--- a/engine/src/program/generate.cpp	2026-12-10 12:59:51.219773202 -0500
++++ b/engine/src/program/generate.cpp	2026-12-10 15:15:20.752038070 -0500
+@@ -5015,6 +5015,14 @@
+             for (int d = 1; d < n_dev && (split_auto || split_devs.size() < split_at.size()); ++d) split_devs.push_back(d);
+         if (ok && !split_auto && split_devs.empty() && split_at.size() == 1) split_devs.push_back(0);   // one GPU
+         split_same = ok && split_devs.size() == 1 && split_devs[0] == 0 && !split_auto;
++        // HomeAI patch 0018 (experiment): STRATA_SPLIT_SAME_REAL=1 - `--layer-split K --split-device 0` as a REAL second stage that happens to sit on
++        // CUDA0, so --batch slots can run as pipelined groups on one card: group A in the later layers while group B is in the first ones, each
++        // alternating between the card and the expert pool / helper GPUs (which a serial window leaves idle about half of every step).
++        static const bool same_real = [] { const char* v = std::getenv("STRATA_SPLIT_SAME_REAL"); return v && v[0] == '1'; }();
++        if (split_same && same_real) {
++            split_same = false;
++            std::fprintf(stderr, "strata generate: STRATA_SPLIT_SAME_REAL=1: the second stage of the layer split is a real stage on CUDA0 (HomeAI patch 0018, experiment)\n");
++        }
+         if (split_same && o.conversation_cache_mib > 0 && o.conversation_cache_slots > 0 && o.prompt_cache > 0) {
+             std::fprintf(stderr, "strata serve: conversation parking does not support a layer split on one GPU "
+                                  "(--split-device 0); disable parking with --conversation-cache-mib 0\n");
+@@ -5049,8 +5057,8 @@
+             ok = (split_auto || split_at.size() == split_devs.size()) && split_devs.size() < (size_t) SplitDrive::kMax;
+             for (size_t i = 0; ok && i < split_at.size(); ++i) ok = split_at[i] >= 2 && (i == 0 || split_at[i] > split_at[i - 1]);
+             for (size_t i = 0; ok && !split_same && i < split_devs.size(); ++i) {
+-                ok = split_devs[i] > 0 && split_devs[i] < n_dev;
+-                for (size_t j = 0; ok && j < i; ++j) ok = split_devs[i] != split_devs[j];
++                ok = (split_devs[i] > 0 || same_real) && split_devs[i] < n_dev;
++                for (size_t j = 0; ok && j < i && !same_real; ++j) ok = split_devs[i] != split_devs[j];   // (patch 0018: several real stages on CUDA0)
+             }
+         }
+         if (!ok) {
+@@ -6946,7 +6954,7 @@
+         GpuStage& st = *stages.back();
+         st.dev = split_devs[i];
+         double free_gib = 0;
+-        if (!strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
++        if (st.dev != 0 /* HomeAI patch 0018: a real stage on CUDA0 has its context already */ && !strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
+             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+             return 1;
+         }

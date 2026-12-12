@@ -1,0 +1,7 @@
+run_id,platform,main_gpu,engine,m10_cards,python_tok_s,typescript_tok_s,sql8k_decode_tok_s,decode_hmean_tok_s,sql8k_prefill_tok_s,sql_checks_of_10
+20261210-231842-b450-q8-1080,B450,GTX 1080,Strata,0,48.7,46.0,50.8,48.42,560.2,10
+20261210-232427-b450-q8-1080-m10,B450,GTX 1080,Strata,1,71.3,66.1,77.0,71.19,544.3,10
+20261210-095825-q8-2070best,WRX80,RTX 2070 SUPER,Strata,0,71.6,67.2,77.4,71.83,1229.1,10
+20261210-100014-q8-m10final,WRX80,RTX 2070 SUPER,Strata,1,117.2,95.9,115.5,108.62,1239.4,10
+20261211-075908-basalt-q8gguf-5070,WRX80,RTX 5070,Basalt,0,101.5,112.1,116.2,109.57,7034.3,10
+20261211-102826-basalt-q8-m10,WRX80,RTX 5070,Basalt,1,164.5,177.7,203.5,180.5,7036.8,10

@@ -1,0 +1,1 @@
+Write a small Python function that returns groups of adjacent identical items from a list and four tests covering empty input, a singleton, separated equal values and consecutive None. Return the code.

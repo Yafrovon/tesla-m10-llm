@@ -1,0 +1,121 @@
+--- /tmp/remote_experts.cpp.p13	2026-12-10 06:14:49.570611482 -0500
++++ src/core/remote_experts.cpp	2026-12-10 06:36:19.758097182 -0500
+@@ -2,6 +2,11 @@
+ #include "strata/core/pf_helper_share.hpp"   // HomeAI patch 0012
+ #include <future>
+ #include <thread>
++#include <immintrin.h>
++#if defined(__linux__)
++#include <pthread.h>
++#include <sched.h>
++#endif
+ #include "strata/core/device.hpp"   // primary_device() (STRATA_PRIMARY_DEVICE)
+ #include "strata/core/remote_expert_opt.hpp"
+ 
+@@ -137,6 +142,7 @@
+ }
+ 
+ void RemoteExperts::close() {
++    if (par_thread_.joinable()) { par_quit_.store(true); par_thread_.join(); par_quit_.store(false); par_state_.store(0); }
+     if (device_ < 0) return;
+     DeviceScope scope(device_);
+     if (scope.ok) {
+@@ -392,9 +398,16 @@
+     meta->count = (int32_t) group_id_.size();
+     const bool reduce = remote_opt_ && remote_opt_->active();
+     if (reduce) remote_opt_->prepare(*this, meta + 1);
++    groups_ = (int32_t) group_id_.size();
++    // HomeAI patch 0014: STRATA_REMOTE_PAR=1 - everything below (the CUDA calls of this launch) runs on the helper's own spinning thread, so four
++    // helpers are staged side by side instead of one after the other (each launch is ~11 us of driver calls; staged in a row, the last helper
++    // starts ~33 us after the first, and the layer waits for the last).  finish() waits for the thread before it waits for the stream.
++    static const bool par_on = [] { const char* v = std::getenv("STRATA_REMOTE_PAR"); return v && v[0] == '1'; }();
++    std::string* errp = par_on ? &par_err_ : &err;
++    auto launch_part = [=]() -> bool {
++    std::string& err = *errp;
+     DeviceScope scope(device_);
+     if (!scope.ok) { err = scope.error(device_); return false; }
+-    groups_ = (int32_t) group_id_.size();
+     const cudaStream_t s = stream_;
+     // HomeAI diagnostic (patch 0005): STRATA_REMOTE_PROF=1 waits for the stream after every stage of a helper launch and prints where the time goes
+     // (measurement only: the waits serialise the helper, so the run itself is slower).
+@@ -458,6 +471,43 @@
+     returned_bytes_ += compact_bytes;
+     full_row_bytes_ += (uint64_t) n * H * sizeof(float);
+     return true;
++    };   // launch_part
++    if (!par_on) return launch_part();
++    par_post(std::move(launch_part));
++    return true;
++}
++
++void RemoteExperts::par_post(std::function<bool()> job) {
++    if (!par_thread_.joinable())
++        par_thread_ = std::thread([this] {
++#if defined(__linux__)
++            // The engine pins its host thread to one logical CPU and a new thread inherits that mask: four spinning threads on the host's CPU cost
++            // 8x decode speed (s3-21: 108 -> 12.9 tok/s).  Each helper thread gets its own logical CPU instead: by default the SMT siblings of the
++            // first pool cores (16 + device; STRATA_REMOTE_PAR_CPU0 sets the first one).
++            {
++                static const int cpu0 = [] { const char* v = std::getenv("STRATA_REMOTE_PAR_CPU0"); return v ? std::atoi(v) : 16; }();
++                cpu_set_t set;
++                CPU_ZERO(&set);
++                CPU_SET((unsigned) (cpu0 + device_), &set);
++                (void) pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
++            }
++#endif
++            auto last = std::chrono::steady_clock::now();
++            for (;;) {
++                if (par_state_.load(std::memory_order_acquire) == 1) {
++                    par_ok_ = par_job_();
++                    par_state_.store(2, std::memory_order_release);
++                    last = std::chrono::steady_clock::now();
++                    continue;
++                }
++                if (par_quit_.load(std::memory_order_relaxed)) return;
++                // spin while launches keep coming (decode: one every ~0.7 ms); sleep in steps once the helper has been idle for 2 ms (prompt reading, no request)
++                if (std::chrono::steady_clock::now() - last > std::chrono::milliseconds(2)) std::this_thread::sleep_for(std::chrono::microseconds(50));
++                else _mm_pause();
++            }
++        });
++    par_job_ = std::move(job);
++    par_state_.store(1, std::memory_order_release);
+ }
+ 
+ // ---- HomeAI patch 0012: prompt reading on the helpers -------------------------------------------------------------------------------
+@@ -603,6 +653,11 @@
+ 
+ bool RemoteExperts::finish(float* out, std::string& err) {
+     if (group_id_.empty()) return true;
++    if (par_state_.load(std::memory_order_acquire) != 0) {   // patch 0014: this launch was staged on the helper's thread
++        while (par_state_.load(std::memory_order_acquire) != 2) _mm_pause();
++        par_state_.store(0, std::memory_order_release);
++        if (!par_ok_) { err = par_err_; return false; }
++    }
+     DeviceScope scope(device_);
+     if (!scope.ok) { err = scope.error(device_); return false; }
+     const auto w0 = std::chrono::steady_clock::now();
+--- /tmp/remote_experts.hpp.p12	2026-12-10 06:14:49.572029336 -0500
++++ include/strata/core/remote_experts.hpp	2026-12-10 06:14:49.580934983 -0500
+@@ -1,4 +1,7 @@
+ #pragma once
++#include <atomic>
++#include <functional>
++#include <thread>
+ 
+ #include "strata/core/expert_cache.hpp"
+ #include "strata/core/expert_source.hpp"
+@@ -99,6 +102,14 @@
+     float* d_pf_out_ = nullptr;
+     void* d_pf_meta_ = nullptr;
+     void* h_pf_meta_ = nullptr;
++    // HomeAI patch 0014 (STRATA_REMOTE_PAR=1): the CUDA part of begin() runs on this helper's own thread, so the helpers are staged side by side
++    std::thread par_thread_;
++    std::atomic<int> par_state_{0};      ///< 0 idle, 1 a job is posted, 2 the job is done
++    std::atomic<bool> par_quit_{false};
++    std::function<bool()> par_job_;
++    std::string par_err_;
++    bool par_ok_ = true;
++    void par_post(std::function<bool()> job);
+     int q8s_slice_ = -1;       ///< HomeAI patch 0010 (STRATA_REMOTE_Q8S): which slice of every expert this helper holds; -1 = whole experts
+     float* d_out_ = nullptr;
+     uint8_t* d_q8_ = nullptr;

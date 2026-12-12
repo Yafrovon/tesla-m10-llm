@@ -1,0 +1,11 @@
+--- /tmp/device.cu.orig	2026-12-09 19:34:13.515907993 -0500
++++ src/core/device.cu	2026-12-09 19:34:13.517481307 -0500
+@@ -309,7 +309,7 @@
+     // #236: the experimental build (-DSTRATA_EXPERIMENTAL_SM60=ON: Pascal sm_60, Volta sm_70) runs on the cards it
+     // was built for - refusing them below 7.5 there made the flag useless; the release engine keeps 7.5
+ #if defined(STRATA_EXPERIMENTAL_SM60)
+-    constexpr int kMinCc = 60;
++    constexpr int kMinCc = 50;   // HomeAI: Tesla M10 (GM107, compute capability 5.0) as a helper expert cache; upstream 60
+     const char* const kNeed = "6.0 or newer (this is the experimental Pascal / Volta build)";
+ #else
+     constexpr int kMinCc = 75;

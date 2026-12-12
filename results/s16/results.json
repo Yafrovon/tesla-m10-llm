@@ -1,0 +1,1979 @@
+[
+  {
+    "id": "20261211-161724-s16-wide-a",
+    "name": "s16-wide-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6520.9,
+    "sql8k_decode": 142.7,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 149.78,
+        "per_req_tps": 149.78,
+        "engine_tps": 170.15,
+        "wall_s": 1.72,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 200.82,
+        "per_req_tps": 51.92,
+        "engine_tps": 55.76,
+        "wall_s": 5.15,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 16:17:31 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 16:20:10 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 153.8 s; rows per window 16",
+      "12-11 16:22:21 basalt helper: 1024 windows used the helpers: 23.0 entries each (24.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.089, finish wait 0.486; window rows 1:80 2:40 4:120 6:120 7:120 8:544"
+    ]
+  },
+  {
+    "id": "20261211-162241-s16-chunks-b",
+    "name": "s16-chunks-b",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6508.3,
+    "sql8k_decode": 140.6,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 148.3,
+        "per_req_tps": 148.3,
+        "engine_tps": 168.05,
+        "wall_s": 1.74,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 195.81,
+        "per_req_tps": 52.08,
+        "engine_tps": 56.25,
+        "wall_s": 5.26,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 16:22:48 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 16:25:32 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 157.8 s; rows per window 16",
+      "12-11 16:27:43 basalt helper: 1024 windows used the helpers: 23.0 entries each (24.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.089, finish wait 0.493; window rows 1:80 2:40 4:120 6:120 7:120 8:544"
+    ]
+  },
+  {
+    "id": "20261211-162803-s16-chunks-c",
+    "name": "s16-chunks-c",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6502.6,
+    "sql8k_decode": 142.2,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 152.28,
+        "per_req_tps": 152.28,
+        "engine_tps": 173.2,
+        "wall_s": 1.69,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 203.43,
+        "per_req_tps": 54.41,
+        "engine_tps": 59.1,
+        "wall_s": 5.1,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 16:28:11 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 16:30:51 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 154.9 s; rows per window 16",
+      "12-11 16:33:03 basalt helper: 1024 windows used the helpers: 23.0 entries each (24.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.087, finish wait 0.494; window rows 1:80 2:40 4:120 6:120 7:120 8:544"
+    ]
+  },
+  {
+    "id": "20261211-163331-s16-wide-d",
+    "name": "s16-wide-d",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6503.6,
+    "sql8k_decode": 143.4,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 150.97,
+        "per_req_tps": 150.97,
+        "engine_tps": 171.85,
+        "wall_s": 1.71,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 204.91,
+        "per_req_tps": 55.32,
+        "engine_tps": 59.34,
+        "wall_s": 5.04,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 16:33:39 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 16:36:16 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 152.9 s; rows per window 16",
+      "12-11 16:38:28 basalt helper: 1024 windows used the helpers: 23.0 entries each (24.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.084, finish wait 0.491; window rows 1:80 2:40 4:120 6:120 7:120 8:544"
+    ]
+  },
+  {
+    "id": "20261211-163847-s16-stock-a",
+    "name": "s16-stock-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 178.7,
+    "ts_decode": 181.3,
+    "sql8k_prefill": 7037.4,
+    "sql8k_decode": 191.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 183.73,
+    "engine_evidence": [
+      "12-11 16:38:55 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 16:41:35 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 155.6 s; rows per window 16",
+      "12-11 16:43:45 basalt helper: 1024 windows used the helpers: 24.3 entries each (24.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.092, finish wait 0.563; window rows 1:40 2:159 3:80 4:80 5:40 6:40 8:585"
+    ]
+  },
+  {
+    "id": "20261211-164354-s16-freq-a",
+    "name": "s16-freq-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 167.9,
+    "ts_decode": 195.2,
+    "sql8k_prefill": 7030.1,
+    "sql8k_decode": 189.2,
+    "sql8k_checks": 10,
+    "decode_hmean": 183.33,
+    "engine_evidence": [
+      "12-11 16:44:01 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/frequency.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 16:46:38 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 152.4 s; rows per window 16",
+      "12-11 16:48:48 basalt helper: 1024 windows used the helpers: 19.2 entries each (19.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.086, finish wait 0.456; window rows 1:69 2:40 3:120 4:159 5:80 6:116 7:40 8:400"
+    ]
+  },
+  {
+    "id": "20261211-164857-s16-profile-a",
+    "name": "s16-profile-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 180.3,
+    "ts_decode": 199.7,
+    "sql8k_prefill": 7070.5,
+    "sql8k_decode": 201.8,
+    "sql8k_checks": 10,
+    "decode_hmean": 193.43,
+    "engine_evidence": [
+      "12-11 16:49:04 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/cost.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 16:51:41 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 151.8 s; rows per window 16",
+      "12-11 16:53:52 basalt helper: 1024 windows used the helpers: 18.3 entries each (18.9 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.079, finish wait 0.392; window rows 1:62 2:40 3:197 4:77 5:80 6:120 7:40 8:408"
+    ]
+  },
+  {
+    "id": "20261211-165401-s16-profile-b",
+    "name": "s16-profile-b",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 174.1,
+    "ts_decode": 194.8,
+    "sql8k_prefill": 7061.3,
+    "sql8k_decode": 198.1,
+    "sql8k_checks": 10,
+    "decode_hmean": 188.38,
+    "engine_evidence": [
+      "12-11 16:54:08 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/cost.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 16:56:45 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 151.9 s; rows per window 16",
+      "12-11 16:58:59 basalt helper: 1024 windows used the helpers: 18.3 entries each (18.9 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.082, finish wait 0.410; window rows 1:62 2:40 3:197 4:77 5:80 6:120 7:40 8:408"
+    ]
+  },
+  {
+    "id": "20261211-165908-s16-freq-b",
+    "name": "s16-freq-b",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 172.2,
+    "ts_decode": 177.3,
+    "sql8k_prefill": 7053.3,
+    "sql8k_decode": 196.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 181.47,
+    "engine_evidence": [
+      "12-11 16:59:15 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/frequency.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:01:52 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 151.8 s; rows per window 16",
+      "12-11 17:04:01 basalt helper: 1024 windows used the helpers: 19.2 entries each (19.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.084, finish wait 0.446; window rows 1:69 2:40 3:120 4:159 5:80 6:116 7:40 8:400"
+    ]
+  },
+  {
+    "id": "20261211-170416-s16-stock-b",
+    "name": "s16-stock-b",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 158.0,
+    "ts_decode": 186.2,
+    "sql8k_prefill": 7051.5,
+    "sql8k_decode": 197.3,
+    "sql8k_checks": 10,
+    "decode_hmean": 178.91,
+    "engine_evidence": [
+      "12-11 17:04:23 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:07:00 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 151.4 s; rows per window 16",
+      "12-11 17:09:09 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.082, finish wait 0.515; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400"
+    ]
+  },
+  {
+    "id": "20261211-170925-s16-mx-full",
+    "name": "s16-mx-full",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 130.7,
+    "ts_decode": 152.8,
+    "sql8k_prefill": 7380.6,
+    "sql8k_decode": 157.8,
+    "sql8k_checks": 10,
+    "decode_hmean": 146.11,
+    "long_prompt_tokens": 63453,
+    "sql63k_prefill_s": 7.0,
+    "sql63k_decode": 149.2,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 136.8,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.468,
+    "engine_evidence": [
+      "12-11 17:09:31 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1187,
+        "flips": 36,
+        "flip_rate": 0.03033,
+        "mean_kl": 0.0168,
+        "identical_answers": 12,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1200,
+        "flips": 37,
+        "flip_rate": 0.03083,
+        "mean_kl": 0.02406,
+        "identical_answers": 11,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1258,
+        "flips": 37,
+        "flip_rate": 0.02941,
+        "mean_kl": 0.01574,
+        "identical_answers": 11,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 870,
+        "flips": 41,
+        "flip_rate": 0.04713,
+        "mean_kl": 0.06356,
+        "identical_answers": 7,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 901,
+        "flips": 42,
+        "flip_rate": 0.04661,
+        "mean_kl": 0.04699,
+        "identical_answers": 6,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-171046-s16-mx-200k",
+    "name": "s16-mx-200k",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 131.7,
+    "ts_decode": 153.5,
+    "sql8k_prefill": 7371.2,
+    "sql8k_decode": 158.6,
+    "sql8k_checks": 10,
+    "decode_hmean": 146.97,
+    "long_prompt_tokens": 200219,
+    "sql63k_prefill_s": 23.6,
+    "sql63k_decode": 117.7,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 111.4,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.634,
+    "engine_evidence": [
+      "12-11 17:10:52 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots"
+    ]
+  },
+  {
+    "id": "20261211-171353-s16-stock-full",
+    "name": "s16-stock-full",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 155.4,
+    "ts_decode": 179.1,
+    "sql8k_prefill": 7049.6,
+    "sql8k_decode": 199.1,
+    "sql8k_checks": 10,
+    "decode_hmean": 176.05,
+    "long_prompt_tokens": 63453,
+    "sql63k_prefill_s": 8.5,
+    "sql63k_decode": 208.1,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 158.2,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.489,
+    "engine_evidence": [
+      "12-11 17:14:00 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:14:30 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 24.0 s; rows per window 16",
+      "12-11 17:14:44 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.085, finish wait 0.515; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400",
+      "12-11 17:15:14 basalt helper: 27648 windows used the helpers: 10.6 entries each (13.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.030, finish wait 0.165; window rows 1:2817 2:3289 3:2607 4:4266 5:2054 6:2266 7:1475 8:8874"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1386,
+        "flips": 35,
+        "flip_rate": 0.02525,
+        "mean_kl": 0.01193,
+        "identical_answers": 13,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1541,
+        "flips": 26,
+        "flip_rate": 0.01687,
+        "mean_kl": 0.01081,
+        "identical_answers": 22,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 815,
+        "flips": 42,
+        "flip_rate": 0.05153,
+        "mean_kl": 0.04548,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 1028,
+        "flips": 41,
+        "flip_rate": 0.03988,
+        "mean_kl": 0.04313,
+        "identical_answers": 7,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-171537-s16-profile-full",
+    "name": "s16-profile-full",
+    "status": "ok",
+    "error": null,
+    "load_s": 6,
+    "py_decode": 167.1,
+    "ts_decode": 181.7,
+    "sql8k_prefill": 7055.8,
+    "sql8k_decode": 188.9,
+    "sql8k_checks": 10,
+    "decode_hmean": 178.76,
+    "long_prompt_tokens": 63453,
+    "sql63k_prefill_s": 8.5,
+    "sql63k_decode": 205.6,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 149.4,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.645,
+    "engine_evidence": [
+      "12-11 17:15:46 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/cost.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:16:15 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 24.0 s; rows per window 16",
+      "12-11 17:16:28 basalt helper: 1024 windows used the helpers: 18.3 entries each (18.9 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.078, finish wait 0.435; window rows 1:62 2:40 3:197 4:77 5:80 6:120 7:40 8:408",
+      "12-11 17:16:58 basalt helper: 26624 windows used the helpers: 10.1 entries each (13.9 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.030, finish wait 0.170; window rows 1:2214 2:3002 3:2738 4:3788 5:2521 6:2146 7:1593 8:8622"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1300,
+        "flips": 34,
+        "flip_rate": 0.02615,
+        "mean_kl": 0.01296,
+        "identical_answers": 14,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1423,
+        "flips": 34,
+        "flip_rate": 0.02389,
+        "mean_kl": 0.01302,
+        "identical_answers": 14,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1325,
+        "flips": 34,
+        "flip_rate": 0.02566,
+        "mean_kl": 0.01384,
+        "identical_answers": 14,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 905,
+        "flips": 39,
+        "flip_rate": 0.04309,
+        "mean_kl": 0.0451,
+        "identical_answers": 9,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 992,
+        "flips": 42,
+        "flip_rate": 0.04234,
+        "mean_kl": 0.05404,
+        "identical_answers": 6,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-171723-s16-profile-xl",
+    "name": "s16-profile-xl",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 169.3,
+    "ts_decode": 185.1,
+    "sql8k_prefill": 7049.6,
+    "sql8k_decode": 190.2,
+    "sql8k_checks": 10,
+    "decode_hmean": 181.09,
+    "long_prompt_tokens": 200219,
+    "sql63k_prefill_s": 28.1,
+    "sql63k_decode": 161.7,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 153.3,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.822,
+    "engine_evidence": [
+      "12-11 17:17:29 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/cost.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:18:03 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 29.4 s; rows per window 16",
+      "12-11 17:18:15 basalt helper: 1024 windows used the helpers: 18.3 entries each (18.9 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.077, finish wait 0.431; window rows 1:62 2:40 3:197 4:77 5:80 6:120 7:40 8:408",
+      "12-11 17:18:47 basalt helper: 4096 windows used the helpers: 11.8 entries each (14.4 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.046, finish wait 0.234; window rows 1:209 2:414 3:346 4:697 5:197 6:440 7:358 8:1435"
+    ]
+  },
+  {
+    "id": "20261211-171901-s16-stock-xl",
+    "name": "s16-stock-xl",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 154.7,
+    "ts_decode": 178.8,
+    "sql8k_prefill": 7053.3,
+    "sql8k_decode": 190.8,
+    "sql8k_checks": 10,
+    "decode_hmean": 173.43,
+    "long_prompt_tokens": 200219,
+    "sql63k_prefill_s": 28.2,
+    "sql63k_decode": 181.9,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 145.2,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.828,
+    "engine_evidence": [
+      "12-11 17:19:07 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:19:36 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 25.0 s; rows per window 16",
+      "12-11 17:19:49 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.079, finish wait 0.526; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400",
+      "12-11 17:20:20 basalt helper: 4096 windows used the helpers: 12.8 entries each (15.2 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.047, finish wait 0.253; window rows 1:186 2:489 3:278 4:520 5:472 6:394 7:279 8:1478"
+    ]
+  },
+  {
+    "id": "20261211-172034-s16-stock-c",
+    "name": "s16-stock-c",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 159.3,
+    "ts_decode": 185.2,
+    "sql8k_prefill": 7035.6,
+    "sql8k_decode": 205.0,
+    "sql8k_checks": 10,
+    "decode_hmean": 181.21,
+    "engine_evidence": [
+      "12-11 17:20:40 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:21:12 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 27.7 s; rows per window 16",
+      "12-11 17:21:25 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.080, finish wait 0.498; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400"
+    ]
+  },
+  {
+    "id": "20261211-172139-s16-cpu-a",
+    "name": "s16-cpu-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 165.7,
+    "ts_decode": 171.8,
+    "sql8k_prefill": 7050.2,
+    "sql8k_decode": 180.5,
+    "sql8k_checks": 10,
+    "decode_hmean": 172.45,
+    "engine_evidence": [
+      "12-11 17:21:46 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:22:16 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 26.4 s; rows per window 16",
+      "12-11 17:22:29 basalt helper: 1024 windows used the helpers: 20.0 entries each (23.5 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.081, finish wait 0.232; window rows 1:40 2:118 3:80 4:160 5:80 6:107 7:40 8:399"
+    ]
+  },
+  {
+    "id": "20261211-172238-s16-cpu-b",
+    "name": "s16-cpu-b",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 167.3,
+    "ts_decode": 175.1,
+    "sql8k_prefill": 7061.9,
+    "sql8k_decode": 187.5,
+    "sql8k_checks": 10,
+    "decode_hmean": 176.25,
+    "engine_evidence": [
+      "12-11 17:22:44 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:23:12 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 23.9 s; rows per window 16",
+      "12-11 17:23:25 basalt helper: 1024 windows used the helpers: 20.0 entries each (23.5 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.080, finish wait 0.236; window rows 1:40 2:118 3:80 4:160 5:80 6:107 7:40 8:399"
+    ]
+  },
+  {
+    "id": "20261211-172334-s16-stock-d",
+    "name": "s16-stock-d",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 157.4,
+    "ts_decode": 181.7,
+    "sql8k_prefill": 7043.5,
+    "sql8k_decode": 199.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 177.89,
+    "engine_evidence": [
+      "12-11 17:23:40 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:24:08 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 24.2 s; rows per window 16",
+      "12-11 17:24:21 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.080, finish wait 0.510; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400"
+    ]
+  },
+  {
+    "id": "20261211-172431-s16-diagnose-a",
+    "name": "s16-diagnose-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 156.7,
+    "ts_decode": 184.9,
+    "sql8k_prefill": 7045.9,
+    "sql8k_decode": 202.2,
+    "sql8k_checks": 10,
+    "decode_hmean": 179.26,
+    "long_prompt_tokens": 63453,
+    "sql63k_prefill_s": 8.5,
+    "sql63k_decode": 216.2,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 176.0,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.865,
+    "engine_evidence": [
+      "12-11 17:24:37 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:25:05 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 24.2 s; rows per window 16",
+      "12-11 17:25:18 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.077, finish wait 0.522; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400",
+      "12-11 17:25:48 basalt helper: 28672 windows used the helpers: 10.5 entries each (13.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.030, finish wait 0.169; window rows 1:2734 2:3342 3:2810 4:4203 5:2731 6:2143 7:1274 8:9435"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1285,
+        "flips": 36,
+        "flip_rate": 0.02802,
+        "mean_kl": 0.01147,
+        "identical_answers": 12,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1541,
+        "flips": 26,
+        "flip_rate": 0.01687,
+        "mean_kl": 0.01034,
+        "identical_answers": 22,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 792,
+        "flips": 42,
+        "flip_rate": 0.05303,
+        "mean_kl": 0.04687,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 959,
+        "flips": 43,
+        "flip_rate": 0.04484,
+        "mean_kl": 0.05173,
+        "identical_answers": 5,
+        "answers": 48
+      },
+      "Held-out last 24 vs s16-stock-full": {
+        "positions": 770,
+        "flips": 15,
+        "flip_rate": 0.01948,
+        "mean_kl": 0.01034,
+        "identical_answers": 9,
+        "answers": 24
+      }
+    },
+    "branch": {
+      "verified_windows": 883,
+      "kept": 2987,
+      "rejections": 377,
+      "valid_alternates": 377,
+      "alternate_matches": 173,
+      "successors_checked": 170,
+      "successors_correct": 115
+    },
+    "prefill_timing": [
+      {
+        "tokens": 8112,
+        "prompt_ms": 1151,
+        "expert_calls": 40,
+        "expert_ms": 542.0
+      },
+      {
+        "tokens": 63453,
+        "prompt_ms": 8532,
+        "expert_calls": 160,
+        "expert_ms": 3229.3
+      },
+      {
+        "tokens": 9336,
+        "prompt_ms": 1541,
+        "expert_calls": 40,
+        "expert_ms": 551.6
+      },
+      {
+        "tokens": 8112,
+        "prompt_ms": 1133,
+        "expert_calls": 40,
+        "expert_ms": 512.8
+      }
+    ]
+  },
+  {
+    "id": "20261211-172721-s16-q4ref-a",
+    "name": "s16-q4ref-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 201.1,
+    "ts_decode": 238.9,
+    "sql8k_prefill": 7719.1,
+    "sql8k_decode": 255.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 229.54,
+    "engine_evidence": [
+      "12-11 17:27:28 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:28:36 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 5898 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 23592 blobs sent in 63.7 s; rows per window 16",
+      "12-11 17:29:55 basalt helper: 1024 windows used the helpers: 17.9 entries each (18.3 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.090, finish wait 0.425; window rows 1:39 2:40 3:117 4:120 5:120 6:108 8:480"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 666,
+        "flips": 45,
+        "flip_rate": 0.06757,
+        "mean_kl": 0.05739,
+        "identical_answers": 3,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 815,
+        "flips": 42,
+        "flip_rate": 0.05153,
+        "mean_kl": 0.05218,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 792,
+        "flips": 42,
+        "flip_rate": 0.05303,
+        "mean_kl": 0.05165,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 666,
+        "flips": 47,
+        "flip_rate": 0.07057,
+        "mean_kl": 0.0689,
+        "identical_answers": 1,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-173025-s16-mixed-a",
+    "name": "s16-mixed-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 220.4,
+    "ts_decode": 258.8,
+    "sql8k_prefill": 7684.0,
+    "sql8k_decode": 261.6,
+    "sql8k_checks": 10,
+    "decode_hmean": 245.42,
+    "engine_evidence": [
+      "12-11 17:30:32 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:30:59 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 5898 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 23592 blobs sent in 22.8 s; rows per window 16",
+      "12-11 17:32:16 basalt helper: 1024 windows used the helpers: 17.2 entries each (17.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.086, finish wait 0.407; window rows 1:40 2:76 3:156 4:40 5:40 6:79 8:593"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 802,
+        "flips": 42,
+        "flip_rate": 0.05237,
+        "mean_kl": 0.05054,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 807,
+        "flips": 42,
+        "flip_rate": 0.05204,
+        "mean_kl": 0.06183,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 845,
+        "flips": 42,
+        "flip_rate": 0.0497,
+        "mean_kl": 0.04768,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 1417,
+        "flips": 32,
+        "flip_rate": 0.02258,
+        "mean_kl": 0.01839,
+        "identical_answers": 16,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 695,
+        "flips": 45,
+        "flip_rate": 0.06475,
+        "mean_kl": 0.06001,
+        "identical_answers": 3,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-173246-s16-nvref-a",
+    "name": "s16-nvref-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 240.3,
+    "ts_decode": 270.4,
+    "sql8k_prefill": 14066.2,
+    "sql8k_decode": 247.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 252.17,
+    "engine_evidence": [
+      "12-11 17:32:52 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1014,
+        "flips": 40,
+        "flip_rate": 0.03945,
+        "mean_kl": 0.04905,
+        "identical_answers": 8,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1028,
+        "flips": 41,
+        "flip_rate": 0.03988,
+        "mean_kl": 0.04966,
+        "identical_answers": 7,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 959,
+        "flips": 43,
+        "flip_rate": 0.04484,
+        "mean_kl": 0.05993,
+        "identical_answers": 5,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 666,
+        "flips": 47,
+        "flip_rate": 0.07057,
+        "mean_kl": 0.06562,
+        "identical_answers": 1,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-173442-s16-mixed-nv-a",
+    "name": "s16-mixed-nv-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 232.5,
+    "ts_decode": 288.6,
+    "sql8k_prefill": 14046.8,
+    "sql8k_decode": 246.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 253.82,
+    "engine_evidence": [
+      "12-11 17:34:49 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:35:11 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 5854 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 23416 blobs sent in 18.2 s; rows per window 16",
+      "12-11 17:36:31 basalt helper: 1024 windows used the helpers: 15.2 entries each (15.6 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.082, finish wait 0.354; window rows 1:78 2:33 3:193 4:76 5:114 6:171 8:359"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1065,
+        "flips": 40,
+        "flip_rate": 0.03756,
+        "mean_kl": 0.03716,
+        "identical_answers": 8,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 993,
+        "flips": 41,
+        "flip_rate": 0.04129,
+        "mean_kl": 0.034,
+        "identical_answers": 7,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 949,
+        "flips": 44,
+        "flip_rate": 0.04636,
+        "mean_kl": 0.03883,
+        "identical_answers": 4,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 643,
+        "flips": 47,
+        "flip_rate": 0.07309,
+        "mean_kl": 0.06928,
+        "identical_answers": 1,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 1299,
+        "flips": 36,
+        "flip_rate": 0.02771,
+        "mean_kl": 0.01514,
+        "identical_answers": 12,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-173658-s16-sensitivity-cal",
+    "name": "s16-sensitivity-cal",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 154.2,
+    "ts_decode": 182.2,
+    "sql8k_prefill": 7028.2,
+    "sql8k_decode": 187.2,
+    "sql8k_checks": 10,
+    "decode_hmean": 173.26,
+    "engine_evidence": [
+      "12-11 17:37:05 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:37:33 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 23.7 s; rows per window 16",
+      "12-11 17:37:46 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.083, finish wait 0.515; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 742,
+        "flips": 13,
+        "flip_rate": 0.01752,
+        "mean_kl": 0.00864,
+        "identical_answers": 11,
+        "answers": 24
+      },
+      "Stock Q8 helper": {
+        "positions": 752,
+        "flips": 12,
+        "flip_rate": 0.01596,
+        "mean_kl": 0.00917,
+        "identical_answers": 12,
+        "answers": 24
+      },
+      "S16 Q8 helper": {
+        "positions": 701,
+        "flips": 14,
+        "flip_rate": 0.01997,
+        "mean_kl": 0.00794,
+        "identical_answers": 10,
+        "answers": 24
+      },
+      "Q4 helper control": {
+        "positions": 413,
+        "flips": 22,
+        "flip_rate": 0.05327,
+        "mean_kl": 0.0339,
+        "identical_answers": 2,
+        "answers": 24
+      },
+      "NVFP4 control": {
+        "positions": 574,
+        "flips": 16,
+        "flip_rate": 0.02787,
+        "mean_kl": 0.02211,
+        "identical_answers": 8,
+        "answers": 24
+      }
+    }
+  },
+  {
+    "id": "20261211-173809-s16-sensitivity-low",
+    "name": "s16-sensitivity-low",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 174.7,
+    "ts_decode": 175.7,
+    "sql8k_prefill": 7050.8,
+    "sql8k_decode": 201.0,
+    "sql8k_checks": 10,
+    "decode_hmean": 183.03,
+    "engine_evidence": [
+      "12-11 17:38:15 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:38:44 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 24.4 s; rows per window 16",
+      "12-11 17:38:57 basalt helper: 1024 windows used the helpers: 22.2 entries each (22.5 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.080, finish wait 0.502; window rows 1:80 2:158 3:40 4:146 5:120 6:80 8:400",
+      "12-11 17:39:28 basalt helper: 46080 windows used the helpers: 9.5 entries each (12.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.028, finish wait 0.148; window rows 1:6636 2:6197 3:5641 4:7278 5:3689 6:2747 7:1937 8:11955"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1201,
+        "flips": 34,
+        "flip_rate": 0.02831,
+        "mean_kl": 0.01203,
+        "identical_answers": 14,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1255,
+        "flips": 38,
+        "flip_rate": 0.03028,
+        "mean_kl": 0.01369,
+        "identical_answers": 10,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1303,
+        "flips": 38,
+        "flip_rate": 0.02916,
+        "mean_kl": 0.01084,
+        "identical_answers": 10,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 830,
+        "flips": 42,
+        "flip_rate": 0.0506,
+        "mean_kl": 0.04965,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 994,
+        "flips": 40,
+        "flip_rate": 0.04024,
+        "mean_kl": 0.04245,
+        "identical_answers": 8,
+        "answers": 48
+      },
+      "Held-out last 24 vs s16-diagnose-a": {
+        "positions": 714,
+        "flips": 20,
+        "flip_rate": 0.02801,
+        "mean_kl": 0.01164,
+        "identical_answers": 4,
+        "answers": 24
+      },
+      "Held-out last 24 vs s16-stock-full": {
+        "positions": 666,
+        "flips": 20,
+        "flip_rate": 0.03003,
+        "mean_kl": 0.0146,
+        "identical_answers": 4,
+        "answers": 24
+      }
+    }
+  },
+  {
+    "id": "20261211-173935-s16-sensitivity-high",
+    "name": "s16-sensitivity-high",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 181.7,
+    "ts_decode": 174.6,
+    "sql8k_prefill": 7052.7,
+    "sql8k_decode": 201.3,
+    "sql8k_checks": 10,
+    "decode_hmean": 185.2,
+    "engine_evidence": [
+      "12-11 17:39:41 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:40:08 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 23.6 s; rows per window 16",
+      "12-11 17:40:21 basalt helper: 1024 windows used the helpers: 22.6 entries each (23.0 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.077, finish wait 0.478; window rows 1:40 2:78 3:200 4:106 5:120 6:80 8:400",
+      "12-11 17:40:53 basalt helper: 47104 windows used the helpers: 9.4 entries each (12.6 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.026, finish wait 0.146; window rows 1:6775 2:6704 3:6671 4:6692 5:3690 6:2546 7:1911 8:12115"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1347,
+        "flips": 35,
+        "flip_rate": 0.02598,
+        "mean_kl": 0.01126,
+        "identical_answers": 13,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1463,
+        "flips": 32,
+        "flip_rate": 0.02187,
+        "mean_kl": 0.01189,
+        "identical_answers": 16,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1519,
+        "flips": 27,
+        "flip_rate": 0.01777,
+        "mean_kl": 0.00902,
+        "identical_answers": 21,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 808,
+        "flips": 42,
+        "flip_rate": 0.05198,
+        "mean_kl": 0.0459,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 979,
+        "flips": 41,
+        "flip_rate": 0.04188,
+        "mean_kl": 0.04696,
+        "identical_answers": 7,
+        "answers": 48
+      },
+      "Held-out last 24 vs s16-diagnose-a": {
+        "positions": 715,
+        "flips": 16,
+        "flip_rate": 0.02238,
+        "mean_kl": 0.01009,
+        "identical_answers": 8,
+        "answers": 24
+      },
+      "Held-out last 24 vs s16-stock-full": {
+        "positions": 748,
+        "flips": 17,
+        "flip_rate": 0.02273,
+        "mean_kl": 0.01363,
+        "identical_answers": 7,
+        "answers": 24
+      }
+    }
+  },
+  {
+    "id": "20261211-174203-s16-native32-check",
+    "name": "s16-native32-check",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6509.9,
+    "sql8k_decode": 88.3,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 88.97,
+        "per_req_tps": 88.97,
+        "engine_tps": 98.75,
+        "wall_s": 2.92,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 109.62,
+        "per_req_tps": 29.06,
+        "engine_tps": 31.54,
+        "wall_s": 9.35,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 17:42:10 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:42:38 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 24.2 s; rows per window 32; SELF-CHECK on (the CPU's rows are kept)",
+      "12-11 17:42:54 basalt helper: 1024 windows used the helpers: 22.5 entries each (24.3 CPU-share entries were candidates), 0 wider than 32 rows; host ms per window: begin 0.098, finish wait 0.180; window rows 1:80 2:40 4:120 5:40 6:80 7:160 8:504",
+      "12-11 17:43:16 basalt helper: wide self-check: 18432 entries beyond row 16, max relative 0.00659817, 101 over 1e-3",
+      "12-11 17:43:16 basalt helper: wide self-check: 19456 entries beyond row 16, max relative 0.00659817, 106 over 1e-3",
+      "12-11 17:43:17 basalt helper: wide self-check: 20480 entries beyond row 16, max relative 0.00659817, 107 over 1e-3"
+    ]
+  },
+  {
+    "id": "20261211-174324-s16-wide-e",
+    "name": "s16-wide-e",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6501.6,
+    "sql8k_decode": 153.9,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 150.85,
+        "per_req_tps": 150.85,
+        "engine_tps": 171.4,
+        "wall_s": 1.71,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 194.87,
+        "per_req_tps": 50.64,
+        "engine_tps": 54.05,
+        "wall_s": 5.3,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 17:43:30 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:43:58 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 23.8 s; rows per window 16",
+      "12-11 17:44:13 basalt helper: 1024 windows used the helpers: 23.0 entries each (24.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.078, finish wait 0.436; window rows 1:80 2:40 4:120 6:120 7:120 8:544"
+    ]
+  },
+  {
+    "id": "20261211-174433-s16-native32-a",
+    "name": "s16-native32-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6492.7,
+    "sql8k_decode": 144.4,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 154.38,
+        "per_req_tps": 154.38,
+        "engine_tps": 175.7,
+        "wall_s": 1.67,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 198.54,
+        "per_req_tps": 53.05,
+        "engine_tps": 57.1,
+        "wall_s": 5.16,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 17:44:39 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:45:08 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 24.5 s; rows per window 32",
+      "12-11 17:45:23 basalt helper: 1024 windows used the helpers: 23.0 entries each (24.8 CPU-share entries were candidates), 0 wider than 32 rows; host ms per window: begin 0.079, finish wait 0.481; window rows 1:80 2:40 4:120 6:120 7:120 8:544"
+    ]
+  },
+  {
+    "id": "20261211-174542-s16-native32-b",
+    "name": "s16-native32-b",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6503.6,
+    "sql8k_decode": 142.1,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 147.58,
+        "per_req_tps": 147.58,
+        "engine_tps": 167.55,
+        "wall_s": 1.74,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 203.21,
+        "per_req_tps": 52.48,
+        "engine_tps": 55.75,
+        "wall_s": 5.1,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 17:45:49 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:46:17 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 24.0 s; rows per window 32",
+      "12-11 17:46:31 basalt helper: 1024 windows used the helpers: 23.0 entries each (24.8 CPU-share entries were candidates), 0 wider than 32 rows; host ms per window: begin 0.083, finish wait 0.495; window rows 1:80 2:40 4:120 6:120 7:120 8:544"
+    ]
+  },
+  {
+    "id": "20261211-174651-s16-wide-f",
+    "name": "s16-wide-f",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6512.5,
+    "sql8k_decode": 140.5,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 147.54,
+        "per_req_tps": 147.54,
+        "engine_tps": 167.4,
+        "wall_s": 1.75,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 194.05,
+        "per_req_tps": 52.12,
+        "engine_tps": 56.92,
+        "wall_s": 5.3,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "engine_evidence": [
+      "12-11 17:46:58 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:47:26 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 24.2 s; rows per window 16",
+      "12-11 17:47:40 basalt helper: 1024 windows used the helpers: 23.0 entries each (24.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.082, finish wait 0.504; window rows 1:80 2:40 4:120 6:120 7:120 8:544"
+    ]
+  },
+  {
+    "id": "20261211-174800-s16-branchref-a",
+    "name": "s16-branchref-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 158.2,
+    "ts_decode": 184.1,
+    "sql8k_prefill": 7040.4,
+    "sql8k_decode": 203.5,
+    "sql8k_checks": 10,
+    "decode_hmean": 180.0,
+    "successor_submissions": 0,
+    "engine_evidence": [
+      "12-11 17:48:07 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:48:34 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 23.6 s; rows per window 16",
+      "12-11 17:48:47 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.079, finish wait 0.503; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1319,
+        "flips": 36,
+        "flip_rate": 0.02729,
+        "mean_kl": 0.0111,
+        "identical_answers": 12,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1422,
+        "flips": 33,
+        "flip_rate": 0.02321,
+        "mean_kl": 0.01008,
+        "identical_answers": 15,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1354,
+        "flips": 34,
+        "flip_rate": 0.02511,
+        "mean_kl": 0.00975,
+        "identical_answers": 14,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 810,
+        "flips": 42,
+        "flip_rate": 0.05185,
+        "mean_kl": 0.04694,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 1062,
+        "flips": 40,
+        "flip_rate": 0.03766,
+        "mean_kl": 0.04156,
+        "identical_answers": 8,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-174925-s16-branchlive-a",
+    "name": "s16-branchlive-a",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 169.9,
+    "ts_decode": 190.3,
+    "sql8k_prefill": 7058.8,
+    "sql8k_decode": 192.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 183.71,
+    "successor_submissions": 122,
+    "engine_evidence": [
+      "12-11 17:49:31 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:49:59 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 24.3 s; rows per window 16",
+      "12-11 17:50:12 basalt helper: 1024 windows used the helpers: 21.1 entries each (21.4 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.077, finish wait 0.494; window rows 1:40 2:274 3:80 4:150 5:40 6:40 8:400",
+      "12-11 17:50:42 basalt helper: 47104 windows used the helpers: 8.9 entries each (11.9 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.028, finish wait 0.149; window rows 1:6150 2:10954 3:5459 4:5650 5:3096 6:2110 7:1715 8:11970"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1332,
+        "flips": 34,
+        "flip_rate": 0.02553,
+        "mean_kl": 0.01237,
+        "identical_answers": 14,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1454,
+        "flips": 33,
+        "flip_rate": 0.0227,
+        "mean_kl": 0.01829,
+        "identical_answers": 15,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1498,
+        "flips": 31,
+        "flip_rate": 0.02069,
+        "mean_kl": 0.01093,
+        "identical_answers": 17,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 906,
+        "flips": 40,
+        "flip_rate": 0.04415,
+        "mean_kl": 0.05731,
+        "identical_answers": 8,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 1013,
+        "flips": 41,
+        "flip_rate": 0.04047,
+        "mean_kl": 0.04198,
+        "identical_answers": 7,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-175051-s16-branchlive-b",
+    "name": "s16-branchlive-b",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 175.1,
+    "ts_decode": 194.7,
+    "sql8k_prefill": 7052.7,
+    "sql8k_decode": 196.1,
+    "sql8k_checks": 10,
+    "decode_hmean": 188.13,
+    "successor_submissions": 13,
+    "engine_evidence": [
+      "12-11 17:50:57 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:51:25 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 23.5 s; rows per window 16",
+      "12-11 17:51:37 basalt helper: 1024 windows used the helpers: 21.1 entries each (21.4 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.075, finish wait 0.477; window rows 1:40 2:274 3:80 4:150 5:40 6:40 8:400"
+    ]
+  },
+  {
+    "id": "20261211-175147-s16-branchref-b",
+    "name": "s16-branchref-b",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 160.3,
+    "ts_decode": 186.3,
+    "sql8k_prefill": 7045.3,
+    "sql8k_decode": 202.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 181.39,
+    "successor_submissions": 0,
+    "engine_evidence": [
+      "12-11 17:51:53 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:52:21 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 7980 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 31920 blobs sent in 23.6 s; rows per window 16",
+      "12-11 17:52:33 basalt helper: 1024 windows used the helpers: 22.5 entries each (22.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.078, finish wait 0.498; window rows 1:40 2:158 3:106 4:120 5:80 6:120 8:400"
+    ]
+  },
+  {
+    "id": "20261211-175243-s16-mixed-full",
+    "name": "s16-mixed-full",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 217.6,
+    "ts_decode": 258.7,
+    "sql8k_prefill": 7722.0,
+    "sql8k_decode": 252.0,
+    "sql8k_checks": 10,
+    "decode_hmean": 241.36,
+    "long_prompt_tokens": 63453,
+    "sql63k_prefill_s": 8.4,
+    "sql63k_decode": 230.3,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 254.9,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.189,
+    "engine_evidence": [
+      "12-11 17:52:50 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:53:12 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 5898 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 23592 blobs sent in 18.2 s; rows per window 16",
+      "12-11 17:54:29 basalt helper: 1024 windows used the helpers: 17.2 entries each (17.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.089, finish wait 0.419; window rows 1:40 2:76 3:156 4:40 5:40 6:79 8:593",
+      "12-11 17:55:00 basalt helper: 32768 windows used the helpers: 4.8 entries each (7.9 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.033, finish wait 0.095; window rows 1:1356 2:3620 3:3611 4:4899 5:2792 6:2535 7:1578 8:12377"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 699,
+        "flips": 43,
+        "flip_rate": 0.06152,
+        "mean_kl": 0.04528,
+        "identical_answers": 5,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 808,
+        "flips": 43,
+        "flip_rate": 0.05322,
+        "mean_kl": 0.04991,
+        "identical_answers": 5,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 786,
+        "flips": 44,
+        "flip_rate": 0.05598,
+        "mean_kl": 0.04276,
+        "identical_answers": 4,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 1311,
+        "flips": 31,
+        "flip_rate": 0.02365,
+        "mean_kl": 0.01725,
+        "identical_answers": 17,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 674,
+        "flips": 46,
+        "flip_rate": 0.06825,
+        "mean_kl": 0.06296,
+        "identical_answers": 2,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-175512-s16-q4ref-full",
+    "name": "s16-q4ref-full",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 208.5,
+    "ts_decode": 242.6,
+    "sql8k_prefill": 7727.2,
+    "sql8k_decode": 239.4,
+    "sql8k_checks": 10,
+    "decode_hmean": 229.09,
+    "long_prompt_tokens": 63453,
+    "sql63k_prefill_s": 8.4,
+    "sql63k_decode": 236.2,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 251.7,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.241,
+    "engine_evidence": [
+      "12-11 17:55:19 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:56:27 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 5898 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 23592 blobs sent in 63.8 s; rows per window 16",
+      "12-11 17:57:47 basalt helper: 1024 windows used the helpers: 17.9 entries each (18.3 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.089, finish wait 0.395; window rows 1:39 2:40 3:117 4:120 5:120 6:108 8:480",
+      "12-11 17:58:18 basalt helper: 32768 windows used the helpers: 4.8 entries each (7.8 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.034, finish wait 0.091; window rows 1:1407 2:3622 3:4226 4:4534 5:2609 6:2410 7:1799 8:12161"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 738,
+        "flips": 42,
+        "flip_rate": 0.05691,
+        "mean_kl": 0.04488,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 762,
+        "flips": 40,
+        "flip_rate": 0.05249,
+        "mean_kl": 0.04132,
+        "identical_answers": 8,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 758,
+        "flips": 42,
+        "flip_rate": 0.05541,
+        "mean_kl": 0.04435,
+        "identical_answers": 6,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 1297,
+        "flips": 33,
+        "flip_rate": 0.02544,
+        "mean_kl": 0.0097,
+        "identical_answers": 15,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 656,
+        "flips": 45,
+        "flip_rate": 0.0686,
+        "mean_kl": 0.06141,
+        "identical_answers": 3,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-175830-s16-q4ref-xl",
+    "name": "s16-q4ref-xl",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 194.9,
+    "ts_decode": 243.6,
+    "sql8k_prefill": 7728.7,
+    "sql8k_decode": 249.3,
+    "sql8k_checks": 10,
+    "decode_hmean": 226.46,
+    "long_prompt_tokens": 200219,
+    "sql63k_prefill_s": 27.5,
+    "sql63k_decode": 193.9,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 195.5,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.556,
+    "engine_evidence": [
+      "12-11 17:58:37 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 17:59:45 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 5898 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 23592 blobs sent in 63.8 s; rows per window 16",
+      "12-11 18:01:04 basalt helper: 1024 windows used the helpers: 17.9 entries each (18.3 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.087, finish wait 0.434; window rows 1:39 2:40 3:117 4:120 5:120 6:108 8:480",
+      "12-11 18:01:34 basalt helper: 4096 windows used the helpers: 8.6 entries each (10.5 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.050, finish wait 0.186; window rows 1:151 2:139 3:398 4:560 5:405 6:382 7:394 8:1667"
+    ]
+  },
+  {
+    "id": "20261211-180147-s16-mixed-xl",
+    "name": "s16-mixed-xl",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": 218.0,
+    "ts_decode": 262.4,
+    "sql8k_prefill": 7715.4,
+    "sql8k_decode": 249.7,
+    "sql8k_checks": 10,
+    "decode_hmean": 241.88,
+    "long_prompt_tokens": 200219,
+    "sql63k_prefill_s": 27.6,
+    "sql63k_decode": 216.5,
+    "sql63k_checks": 10,
+    "follow_answer": "0",
+    "extended_decode": 257.1,
+    "tool_read": true,
+    "tool_answer": true,
+    "tool_wall_s": 2.354,
+    "engine_evidence": [
+      "12-11 18:01:54 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 18:02:17 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 5898 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 23592 blobs sent in 18.7 s; rows per window 16",
+      "12-11 18:03:34 basalt helper: 1024 windows used the helpers: 17.2 entries each (17.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.087, finish wait 0.416; window rows 1:40 2:76 3:156 4:40 5:40 6:79 8:593",
+      "12-11 18:04:05 basalt helper: 4096 windows used the helpers: 8.5 entries each (10.5 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.053, finish wait 0.188; window rows 1:139 2:131 3:311 4:475 5:443 6:369 7:366 8:1862"
+    ]
+  },
+  {
+    "id": "20261211-180417-s16-native32-longwave",
+    "name": "s16-native32-longwave",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6507.8,
+    "sql8k_decode": 139.0,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 149.59,
+        "per_req_tps": 149.59,
+        "engine_tps": 164.35,
+        "wall_s": 1.71,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 193.03,
+        "per_req_tps": 49.6,
+        "engine_tps": 53.04,
+        "wall_s": 5.33,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "concurrent_long": {
+      "file": "long_sql.txt",
+      "n": 2,
+      "first": {
+        "n": 2,
+        "wall_s": 18.989,
+        "tokens": 226,
+        "agg_tps": 11.9,
+        "per_req_tps": 8.2,
+        "engine_tps": 131.25,
+        "prompt_tokens": 126918,
+        "ok": true,
+        "errors": [],
+        "each": [
+          {
+            "tokens": 117,
+            "prompt_tokens": 63459,
+            "engine_tps": 206.2,
+            "prompt_tps": 6589.8,
+            "cached": 0,
+            "stop": "stop",
+            "wall_s": 18.99
+          },
+          {
+            "tokens": 109,
+            "prompt_tokens": 63459,
+            "engine_tps": 56.3,
+            "prompt_tps": 7321.2,
+            "cached": 0,
+            "stop": "stop",
+            "wall_s": 10.65
+          }
+        ]
+      },
+      "follow_up": {
+        "n": 2,
+        "wall_s": 2.09,
+        "tokens": 256,
+        "agg_tps": 122.5,
+        "per_req_tps": 62.05,
+        "engine_tps": 69.8,
+        "prompt_tokens": 127190,
+        "ok": true,
+        "errors": [],
+        "each": [
+          {
+            "tokens": 128,
+            "prompt_tokens": 63599,
+            "engine_tps": 72.2,
+            "prompt_tps": 220.0,
+            "cached": 63575,
+            "stop": "length",
+            "wall_s": 2.09
+          },
+          {
+            "tokens": 128,
+            "prompt_tokens": 63591,
+            "engine_tps": 67.4,
+            "prompt_tps": 191.1,
+            "cached": 63567,
+            "stop": "length",
+            "wall_s": 2.04
+          }
+        ]
+      }
+    },
+    "engine_evidence": [
+      "12-11 18:04:23 basalt generate: profile /home/homeai/ai-tools/strata/ab/s16/install/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 18:04:52 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 24.6 s; rows per window 32",
+      "12-11 18:05:07 basalt helper: 1024 windows used the helpers: 22.8 entries each (24.7 CPU-share entries were candidates), 0 wider than 32 rows; host ms per window: begin 0.089, finish wait 0.505; window rows 1:80 2:40 4:120 6:120 7:120 8:544",
+      "12-11 18:05:37 basalt helper: 46080 windows used the helpers: 10.0 entries each (13.5 CPU-share entries were candidates), 0 wider than 32 rows; host ms per window: begin 0.028, finish wait 0.160; window rows 1:6774 2:6883 3:5998 4:7019 5:3297 6:2832 7:1720 8:11557",
+      "12-11 18:06:09 basalt helper: 59392 windows used the helpers: 12.5 entries each (16.9 CPU-share entries were candidates), 0 wider than 32 rows; host ms per window: begin 0.031, finish wait 0.187; window rows 1:7657 2:7817 3:6738 4:8100 5:3814 6:3389 7:2080 8:14197 10:160 11:360 12:120 13:440 14:240 15:520 16:560 17:560 18:320 19:360 20:640 21:400 22:360 23:200 24:120 25:120 26:80 28:40"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1317,
+        "flips": 33,
+        "flip_rate": 0.02506,
+        "mean_kl": 0.01415,
+        "identical_answers": 15,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1501,
+        "flips": 30,
+        "flip_rate": 0.01999,
+        "mean_kl": 0.01325,
+        "identical_answers": 18,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1395,
+        "flips": 31,
+        "flip_rate": 0.02222,
+        "mean_kl": 0.01277,
+        "identical_answers": 17,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 964,
+        "flips": 38,
+        "flip_rate": 0.03942,
+        "mean_kl": 0.04455,
+        "identical_answers": 10,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 999,
+        "flips": 42,
+        "flip_rate": 0.04204,
+        "mean_kl": 0.04109,
+        "identical_answers": 6,
+        "answers": 48
+      }
+    }
+  },
+  {
+    "id": "20261211-180618-s16-wide-longwave",
+    "name": "s16-wide-longwave",
+    "status": "ok",
+    "error": null,
+    "load_s": 3,
+    "py_decode": null,
+    "ts_decode": null,
+    "sql8k_prefill": 6493.2,
+    "sql8k_decode": 140.3,
+    "sql8k_checks": 10,
+    "decode_hmean": null,
+    "concurrency": {
+      "1": {
+        "agg_tps": 150.83,
+        "per_req_tps": 150.83,
+        "engine_tps": 165.75,
+        "wall_s": 1.7,
+        "tokens": 256,
+        "ok": true
+      },
+      "4": {
+        "agg_tps": 198.97,
+        "per_req_tps": 52.31,
+        "engine_tps": 55.85,
+        "wall_s": 5.17,
+        "tokens": 1024,
+        "ok": true
+      }
+    },
+    "concurrent_long": {
+      "file": "long_sql.txt",
+      "n": 2,
+      "first": {
+        "n": 2,
+        "wall_s": 18.93,
+        "tokens": 218,
+        "agg_tps": 11.52,
+        "per_req_tps": 8.0,
+        "engine_tps": 133.1,
+        "prompt_tokens": 126918,
+        "ok": true,
+        "errors": [],
+        "each": [
+          {
+            "tokens": 109,
+            "prompt_tokens": 63459,
+            "engine_tps": 209.6,
+            "prompt_tps": 6607.8,
+            "cached": 0,
+            "stop": "stop",
+            "wall_s": 18.93
+          },
+          {
+            "tokens": 109,
+            "prompt_tokens": 63459,
+            "engine_tps": 56.6,
+            "prompt_tps": 7323.6,
+            "cached": 0,
+            "stop": "stop",
+            "wall_s": 10.65
+          }
+        ]
+      },
+      "follow_up": {
+        "n": 2,
+        "wall_s": 1.915,
+        "tokens": 252,
+        "agg_tps": 131.6,
+        "per_req_tps": 67.04,
+        "engine_tps": 75.95,
+        "prompt_tokens": 127182,
+        "ok": true,
+        "errors": [],
+        "each": [
+          {
+            "tokens": 128,
+            "prompt_tokens": 63591,
+            "engine_tps": 74.5,
+            "prompt_tps": 208.0,
+            "cached": 63567,
+            "stop": "length",
+            "wall_s": 1.85
+          },
+          {
+            "tokens": 124,
+            "prompt_tokens": 63591,
+            "engine_tps": 77.4,
+            "prompt_tps": 206.9,
+            "cached": 63567,
+            "stop": "stop",
+            "wall_s": 1.91
+          }
+        ]
+      }
+    },
+    "engine_evidence": [
+      "12-11 18:06:24 basalt generate: profile /home/homeai/ai-tools/basalt/data/profiles/qwen4exp-40x256.prof: 10240 ranked pairs, built for 10240 slots",
+      "12-11 18:06:52 basalt helper: HomeAI patch B001: 4 helper GPU(s) in another process (tag s16bench) hold 8021 of 10240 experts (10240 ranked pairs from /home/homeai/ai-tools/strata/profile/profile-measured.bin); 32084 blobs sent in 23.7 s; rows per window 16",
+      "12-11 18:07:06 basalt helper: 1024 windows used the helpers: 22.8 entries each (24.7 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.081, finish wait 0.495; window rows 1:80 2:40 4:120 6:120 7:120 8:544",
+      "12-11 18:07:37 basalt helper: 45056 windows used the helpers: 10.0 entries each (13.5 CPU-share entries were candidates), 0 wider than 16 rows; host ms per window: begin 0.028, finish wait 0.162; window rows 1:6633 2:6713 3:5958 4:6940 5:3137 6:2638 7:1600 8:11437",
+      "12-11 18:08:09 basalt helper: 59392 windows used the helpers: 11.8 entries each (16.0 CPU-share entries were candidates), 2800 wider than 16 rows; host ms per window: begin 0.030, finish wait 0.168; window rows 1:7629 2:7851 3:6624 4:8251 5:3894 6:3386 7:2320 8:13957 9:160 10:240 11:200 12:360 13:480 14:320 15:640 16:280 >16:2800"
+    ],
+    "quality": {
+      "Basalt Q8 alone, Step 15": {
+        "positions": 1317,
+        "flips": 33,
+        "flip_rate": 0.02506,
+        "mean_kl": 0.01415,
+        "identical_answers": 15,
+        "answers": 48
+      },
+      "Stock Q8 helper": {
+        "positions": 1501,
+        "flips": 30,
+        "flip_rate": 0.01999,
+        "mean_kl": 0.01325,
+        "identical_answers": 18,
+        "answers": 48
+      },
+      "S16 Q8 helper": {
+        "positions": 1395,
+        "flips": 31,
+        "flip_rate": 0.02222,
+        "mean_kl": 0.01277,
+        "identical_answers": 17,
+        "answers": 48
+      },
+      "Q4 helper control": {
+        "positions": 964,
+        "flips": 38,
+        "flip_rate": 0.03942,
+        "mean_kl": 0.04455,
+        "identical_answers": 10,
+        "answers": 48
+      },
+      "NVFP4 control": {
+        "positions": 999,
+        "flips": 42,
+        "flip_rate": 0.04204,
+        "mean_kl": 0.04109,
+        "identical_answers": 6,
+        "answers": 48
+      }
+    }
+  }
+]

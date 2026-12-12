@@ -1,0 +1,18 @@
+--- load/token_path.cpp.preB003	2026-12-11 00:25:24.000000000 -0500
++++ load/token_path.cpp	2026-12-11 13:12:21.507421263 -0500
+@@ -3,6 +3,7 @@
+ #include "basalt_version.h"
+ #include "context.hpp"
+ 
++namespace basalt::core { struct ExpertDispatch; void helper_ipc_warm(ExpertDispatch&); }   // HomeAI patch B003
+ namespace basalt::models::qwen4exp::generate {
+ 
+ int token_path(Context& context) {
+@@ -291,6 +292,7 @@
+         thits.scratch = drive.d.hit_scratch;
+         thits.hit_out = drive.d.hit_out;
+         drive.d.host_res = host_res.data();
++        basalt::core::helper_ipc_warm(drive.d);   // HomeAI patch B003
+         basalt::log::info("basalt generate", "token graph hit path: %lld resident experts, decided on the device",
+                      (long long) resident);
+     }

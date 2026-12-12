@@ -1,0 +1,29 @@
+device: Tesla M10, cc 5.0, 5 SMs
+FFS 128, launch shape: 9 groups, 13 entries (7.1 MB of weights)
+  engine gu + engine down      254.0 us   27.9 GB/s  max rel diff vs engine 0.0e+00
+  fused 1 blocks/group         324.5 us   21.8 GB/s  max rel diff vs engine 0.0e+00
+  fused 2 blocks/group         445.0 us   15.9 GB/s  max rel diff vs engine 0.0e+00
+  fused 4 blocks/group         600.0 us   11.8 GB/s  max rel diff vs engine 0.0e+00
+  fused 8 blocks/group         918.5 us    7.7 GB/s  max rel diff vs engine 0.0e+00
+  engine repeat                253.9 us   27.9 GB/s  max rel diff vs engine 0.0e+00
+FFS 128, launch shape: 13 groups, 21 entries (10.2 MB of weights)
+  engine gu + engine down      352.4 us   29.0 GB/s  max rel diff vs engine 0.0e+00
+  fused 1 blocks/group         378.2 us   27.0 GB/s  max rel diff vs engine 0.0e+00
+  fused 2 blocks/group         527.5 us   19.4 GB/s  max rel diff vs engine 0.0e+00
+  fused 4 blocks/group         819.3 us   12.5 GB/s  max rel diff vs engine 0.0e+00
+  fused 8 blocks/group        1359.5 us    7.5 GB/s  max rel diff vs engine 0.0e+00
+  engine repeat                352.7 us   29.0 GB/s  max rel diff vs engine 0.0e+00
+FFS 128, launch shape: 16 groups, 26 entries (12.6 MB of weights)
+  engine gu + engine down      427.6 us   29.4 GB/s  max rel diff vs engine 0.0e+00
+  fused 1 blocks/group         585.1 us   21.5 GB/s  max rel diff vs engine 0.0e+00
+  fused 2 blocks/group         667.4 us   18.9 GB/s  max rel diff vs engine 0.0e+00
+  fused 4 blocks/group        1005.2 us   12.5 GB/s  max rel diff vs engine 0.0e+00
+  fused 8 blocks/group        1664.2 us    7.6 GB/s  max rel diff vs engine 0.0e+00
+  engine repeat                427.5 us   29.4 GB/s  max rel diff vs engine 0.0e+00
+FFS 128, launch shape: 24 groups, 40 entries (18.9 MB of weights)
+  engine gu + engine down      624.5 us   30.2 GB/s  max rel diff vs engine 0.0e+00
+  fused 1 blocks/group         695.8 us   27.1 GB/s  max rel diff vs engine 0.0e+00
+  fused 2 blocks/group         941.7 us   20.0 GB/s  max rel diff vs engine 0.0e+00
+  fused 4 blocks/group        1452.0 us   13.0 GB/s  max rel diff vs engine 0.0e+00
+  fused 8 blocks/group        2484.8 us    7.6 GB/s  max rel diff vs engine 0.0e+00
+  engine repeat                624.3 us   30.2 GB/s  max rel diff vs engine 0.0e+00

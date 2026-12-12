@@ -1,0 +1,270 @@
+--- /tmp/remote_expert_opt.cu.orig	2026-12-09 22:01:38.631122864 -0500
++++ src/core/remote_expert_opt.cu	2026-12-09 22:01:52.558032376 -0500
+@@ -200,3 +200,198 @@
+     return true;
+ }
+ } // namespace strata::core
++
++// ---------------------------------------------------------------------------------------------------------------------------
++// HomeAI patch 0006: STRATA_REMOTE_Q8P=1 - a helper-GPU expert kernel for Q8_0 gate/up/down experts (Qwen4-35B-A3B Q8: 2048 x 512),
++// written for Tesla M10 / GM107 (sm_50) from two measurements:
++//   experiments/strata-q8/m10bench/gm107_gemv.cu  one GM107 reads 75 GB/s; a warp-per-row int8 x int8 GEMV with 32-bit loads reaches 63 GB/s,
++//                                                 while the generic path (34-byte GGUF blocks, 16-bit loads) ran a helper launch at ~25 GB/s
++//   m10dis (github.com/crgregersen/m10dis)        one warp per output row, activations staged once per block in shared memory, warp-shuffle
++//                                                 reductions, no block-wide reduction, no fast-math
++// The slot holds the expert PLANAR (RemoteExperts::open re-lays the GGUF blob out on the host, same number of bytes):
++//   [0, 1 MiB)        gate  int8 [512][2048]
++//   [1 MiB, 2 MiB)    up    int8 [512][2048]
++//   [2 MiB, 3 MiB)    down  int8 [2048][512]
++//   3 MiB             gate scales fp16 [512][64], then up scales fp16 [512][64], then down scales fp16 [2048][16]
++// The arithmetic is ggml's Q8_0 x Q8_1 integer chain (per 32 values: sum(int8 * int8) * d_weight * d_activation), SwiGLU, then
++// ggml's quantize_row_q8_1 of the 512 intermediates, as native_expert_grouped does: the same values up to the float summation order.
++#include <cuda_fp16.h>
++#include <cmath>
++#include <cstdint>
++namespace strata::kernels {
++namespace {
++constexpr int Q8P_H = 2048, Q8P_FF = 512, Q8P_E = 4;   // Q8P_E: entries (tokens routed to one expert) per pass over its weights
++constexpr size_t Q8P_UP = 1u << 20, Q8P_DOWN = 2u << 20, Q8P_SG = 3u << 20, Q8P_SU = Q8P_SG + 65536, Q8P_SD = Q8P_SU + 65536;
++
++__device__ __forceinline__ float q8p_wsum(float v) {
++    v += __shfl_down_sync(0xffffffffu, v, 16);
++    v += __shfl_down_sync(0xffffffffu, v, 8);
++    v += __shfl_down_sync(0xffffffffu, v, 4);
++    v += __shfl_down_sync(0xffffffffu, v, 2);
++    v += __shfl_down_sync(0xffffffffu, v, 1);
++    return v;
++}
++__device__ __forceinline__ float q8p_wmax(float v) {
++    v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 16));
++    v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 8));
++    v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 4));
++    v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 2));
++    v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, 1));
++    return v;
++}
++__device__ __forceinline__ int q8p_dot4(uint32_t v, uint32_t u) {
++    int t = (int) (int8_t) (v) * (int) (int8_t) (u);
++    t += (int) (int8_t) (v >> 8) * (int) (int8_t) (u >> 8);
++    t += (int) (int8_t) (v >> 16) * (int) (int8_t) (u >> 16);
++    t += ((int32_t) v >> 24) * ((int32_t) u >> 24);
++    return t;
++}
++
++// gate + up + SwiGLU + q8_1 of the intermediates.  grid (16, groups), 256 threads: a block is 32 intermediate rows of one expert
++// (= one 32-value q8_1 block of h), a warp does 4 of them, each for up to Q8P_E entries from one read of the weights.
++__global__ void __launch_bounds__(256) q8p_gu_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
++                                                    const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_tok,
++                                                    const uint8_t* __restrict__ xq, uint8_t* __restrict__ hq) {
++    const int g = blockIdx.y;
++    if (g >= *n_groups) return;
++    const int e0 = grp_start[g], cnt = grp_start[g + 1] - e0;
++    const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
++    __shared__ uint32_t xs[Q8P_E][Q8P_H / 4];
++    __shared__ float xd[Q8P_E][Q8P_H / 32];
++    __shared__ float hb[Q8P_E][32];
++    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
++    for (int base = 0; base < cnt; base += Q8P_E) {
++        const int c = min(Q8P_E, cnt - base);
++        for (int i = threadIdx.x; i < c * (Q8P_H / 4); i += 256) {
++            const int e = i / (Q8P_H / 4), w = i % (Q8P_H / 4);
++            const uint8_t* blk = xq + ((size_t) ent_tok[e0 + base + e] * (Q8P_H / 32) + (w >> 3)) * 36;
++            xs[e][w] = *reinterpret_cast<const uint32_t*>(blk + 4 + (w & 7) * 4);
++        }
++        for (int i = threadIdx.x; i < c * (Q8P_H / 32); i += 256) {
++            const int e = i / (Q8P_H / 32), b = i % (Q8P_H / 32);
++            xd[e][b] = __half2float(*reinterpret_cast<const __half*>(xq + ((size_t) ent_tok[e0 + base + e] * (Q8P_H / 32) + b) * 36));
++        }
++        __syncthreads();
++        for (int rr = 0; rr < 4; ++rr) {
++            const int row = blockIdx.x * 32 + warp * 4 + rr;
++            const uint32_t* G = reinterpret_cast<const uint32_t*>(blob + (size_t) row * Q8P_H);
++            const uint32_t* U = reinterpret_cast<const uint32_t*>(blob + Q8P_UP + (size_t) row * Q8P_H);
++            const __half* SG = reinterpret_cast<const __half*>(blob + Q8P_SG) + (size_t) row * (Q8P_H / 32);
++            const __half* SU = reinterpret_cast<const __half*>(blob + Q8P_SU) + (size_t) row * (Q8P_H / 32);
++            float ag[Q8P_E], au[Q8P_E];
++#pragma unroll
++            for (int e = 0; e < Q8P_E; ++e) { ag[e] = 0.0f; au[e] = 0.0f; }
++            for (int j = lane; j < Q8P_H / 4; j += 32) {
++                const uint32_t wg = G[j], wu = U[j];
++                const float sg = __half2float(SG[j >> 3]), su = __half2float(SU[j >> 3]);
++#pragma unroll
++                for (int e = 0; e < Q8P_E; ++e) {
++                    if (e < c) {
++                        const uint32_t u = xs[e][j];
++                        const float d = xd[e][j >> 3];
++                        ag[e] = fmaf((float) q8p_dot4(wg, u), sg * d, ag[e]);
++                        au[e] = fmaf((float) q8p_dot4(wu, u), su * d, au[e]);
++                    }
++                }
++            }
++#pragma unroll
++            for (int e = 0; e < Q8P_E; ++e) {
++                if (e < c) {
++                    const float a = q8p_wsum(ag[e]), b = q8p_wsum(au[e]);
++                    if (lane == 0) hb[e][warp * 4 + rr] = a / (1.0f + expf(-a)) * b;
++                }
++            }
++        }
++        __syncthreads();
++        if (warp < c) {   // warp e quantizes entry e's 32 intermediates of this block: ggml quantize_row_q8_1
++            const float v = hb[warp][lane];
++            const float amax = q8p_wmax(fabsf(v));
++            const float d = amax / 127.0f;
++            const float id = d != 0.0f ? 1.0f / d : 0.0f;
++            const int q = (int) roundf(v * id);
++            float sum = q8p_wsum((float) q);
++            uint8_t* blk = hq + ((size_t) (e0 + base + warp) * (Q8P_FF / 32) + blockIdx.x) * 36;
++            blk[4 + lane] = (uint8_t) (int8_t) q;
++            if (lane == 0) {
++                reinterpret_cast<__half*>(blk)[0] = __float2half(d);
++                reinterpret_cast<__half*>(blk)[1] = __float2half(d * sum);
++            }
++        }
++        __syncthreads();
++    }
++}
++
++// down.  grid (32, groups), 256 threads: a block is 64 output rows of one expert, a warp does 8 of them.
++__global__ void __launch_bounds__(256) q8p_down_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ grp_start,
++                                                      const int32_t* __restrict__ n_groups, const int32_t* __restrict__ ent_dst,
++                                                      const uint8_t* __restrict__ hq, float* __restrict__ out) {
++    const int g = blockIdx.y;
++    if (g >= *n_groups) return;
++    const int e0 = grp_start[g], cnt = grp_start[g + 1] - e0;
++    const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
++    __shared__ uint32_t hs[Q8P_E][Q8P_FF / 4];
++    __shared__ float hd[Q8P_E][Q8P_FF / 32];
++    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
++    for (int base = 0; base < cnt; base += Q8P_E) {
++        const int c = min(Q8P_E, cnt - base);
++        for (int i = threadIdx.x; i < c * (Q8P_FF / 4); i += 256) {
++            const int e = i / (Q8P_FF / 4), w = i % (Q8P_FF / 4);
++            const uint8_t* blk = hq + ((size_t) (e0 + base + e) * (Q8P_FF / 32) + (w >> 3)) * 36;
++            hs[e][w] = *reinterpret_cast<const uint32_t*>(blk + 4 + (w & 7) * 4);
++        }
++        if (threadIdx.x < c * (Q8P_FF / 32)) {
++            const int e = threadIdx.x / (Q8P_FF / 32), b = threadIdx.x % (Q8P_FF / 32);
++            hd[e][b] = __half2float(*reinterpret_cast<const __half*>(hq + ((size_t) (e0 + base + e) * (Q8P_FF / 32) + b) * 36));
++        }
++        __syncthreads();
++        for (int rr = 0; rr < 8; ++rr) {
++            const int row = blockIdx.x * 64 + warp * 8 + rr;
++            const uint32_t* D = reinterpret_cast<const uint32_t*>(blob + Q8P_DOWN + (size_t) row * Q8P_FF);
++            const __half* SD = reinterpret_cast<const __half*>(blob + Q8P_SD) + (size_t) row * (Q8P_FF / 32);
++            float acc[Q8P_E];
++#pragma unroll
++            for (int e = 0; e < Q8P_E; ++e) acc[e] = 0.0f;
++            for (int j = lane; j < Q8P_FF / 4; j += 32) {
++                const uint32_t wd = D[j];
++                const float sd = __half2float(SD[j >> 3]);
++#pragma unroll
++                for (int e = 0; e < Q8P_E; ++e)
++                    if (e < c) acc[e] = fmaf((float) q8p_dot4(wd, hs[e][j]), sd * hd[e][j >> 3], acc[e]);
++            }
++#pragma unroll
++            for (int e = 0; e < Q8P_E; ++e) {
++                if (e < c) {
++                    const float a = q8p_wsum(acc[e]);
++                    if (lane == 0) out[(size_t) ent_dst[e0 + base + e] * Q8P_H + row] = a;
++                }
++            }
++        }
++        __syncthreads();
++    }
++}
++}  // namespace
++
++void q8p_expert_grouped(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok,
++                        int groups, const void* x_q8_1, void* scratch, float* out, void* stream) {
++    if (groups <= 0) return;
++    cudaStream_t s = (cudaStream_t) stream;
++    q8p_gu_kernel<<<dim3(Q8P_FF / 32, (unsigned) groups), 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, static_cast<const uint8_t*>(x_q8_1), static_cast<uint8_t*>(scratch));
++    q8p_down_kernel<<<dim3(Q8P_H / 64, (unsigned) groups), 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, static_cast<const uint8_t*>(scratch), out);
++}
++
++// The host side of the layout: one GGUF expert blob (Q8_0 rows: gate, up, down; a block is fp16 d + 32 int8) -> the planar slot above.
++void q8p_relayout(const uint8_t* blob, size_t up_off, size_t down_off, uint8_t* dst) {
++    auto rows = [&](const uint8_t* src, int n_rows, int n_cols, uint8_t* q, uint8_t* d) {
++        const int nb = n_cols / 32;
++        for (int r = 0; r < n_rows; ++r)
++            for (int b = 0; b < nb; ++b) {
++                const uint8_t* blk = src + ((size_t) r * nb + b) * 34;
++                std::memcpy(d + ((size_t) r * nb + b) * 2, blk, 2);
++                std::memcpy(q + (size_t) r * n_cols + (size_t) b * 32, blk + 2, 32);
++            }
++    };
++    rows(blob, Q8P_FF, Q8P_H, dst, dst + Q8P_SG);
++    rows(blob + up_off, Q8P_FF, Q8P_H, dst + Q8P_UP, dst + Q8P_SU);
++    rows(blob + down_off, Q8P_H, Q8P_FF, dst + Q8P_DOWN, dst + Q8P_SD);
++}
++}  // namespace strata::kernels
+--- /tmp/remote_experts.cpp.p5	2026-12-09 22:01:38.637508931 -0500
++++ src/core/remote_experts.cpp	2026-12-09 22:01:38.659775931 -0500
+@@ -15,8 +15,29 @@
+ #include <cstdlib>
+ #include <cstring>
+ 
++namespace strata::kernels {   // HomeAI patch 0006 (src/core/remote_expert_opt.cu): the planar Q8 helper kernel for GM107
++void q8p_expert_grouped(const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok,
++                        int groups, const void* x_q8_1, void* scratch, float* out, void* stream);
++void q8p_relayout(const uint8_t* blob, size_t up_off, size_t down_off, uint8_t* dst);
++}
+ namespace strata::core {
+ namespace {
++// STRATA_REMOTE_Q8P=1 and every layer Q8_0 / Q8_0 at 2048 x 512 without a Hadamard fold: the helpers keep their experts planar and run q8p_expert_grouped
++bool q8p_mode() {
++    static const bool on = [] {
++        const char* v = std::getenv("STRATA_REMOTE_Q8P");
++        if (!(v && v[0] == '1')) return false;
++        const auto& lay = strata::kernels::cpu::expert_layout();
++        if (!lay.native) return false;
++        for (const auto& f : lay.fmt)
++            if (f.gu_type != 8 || f.d_type != 8 || f.n_embd != 2048 || f.n_ff != 512 || f.had_gu || f.had_d) return false;
++        std::fprintf(stderr, "strata generate: STRATA_REMOTE_Q8P=1: helper GPUs keep Q8_0 experts planar and run the GM107 kernel (HomeAI patch 0006)\n");
++        return true;
++    }();
++    return on;
++}
++}
++namespace {
+ constexpr int64_t H = strata::kernels::cpu::H;
+ constexpr int64_t FF = strata::kernels::cpu::FF;
+ constexpr int64_t CAP = strata::kernels::kWindowMaxT * 10;   // a window's rows x top-10
+@@ -188,9 +209,17 @@
+                                      : cache_.open((int64_t) selected.size(), layers, experts,
+                                                    (int64_t) lay.max_blob, err);
+     if (!cache_ok) { err = "CUDA" + std::to_string(device) + " experts: " + err; close(); return false; }
++    std::vector<uint8_t> q8p_buf, q8p_first;
+     for (const auto& pair : selected) {
+         const int32_t slot = cache_.admit(pair.first, pair.second);
+         const uint8_t* blob = source.blob(pair.first, pair.second);
++        if (blob && q8p_mode()) {   // patch 0006: the slot holds the planar layout (same bytes, re-ordered on the host)
++            const auto L = strata::kernels::native_expert_layout(8, 8, 2048, 512);
++            q8p_buf.resize((size_t) lay.blob_bytes(pair.first));
++            strata::kernels::q8p_relayout(blob, L.up_off, L.down_off, q8p_buf.data());
++            blob = q8p_buf.data();
++            if (q8p_first.empty()) q8p_first = q8p_buf;
++        }
+         if (slot < 0 || !blob || !cache_.fill_slot_blocking(slot, blob, err, (int64_t) lay.blob_bytes(pair.first))) {
+             err = "CUDA" + std::to_string(device) + " experts: " +
+                   (err.empty() ? "cache fill failed" : err);
+@@ -198,7 +227,7 @@
+         }
+     }
+     const auto& first = selected.front();
+-    if (!cache_.verify_slot(cache_.slot_of(first.first, first.second), source.blob(first.first, first.second),
++    if (!cache_.verify_slot(cache_.slot_of(first.first, first.second), q8p_first.empty() ? source.blob(first.first, first.second) : q8p_first.data(),
+                             err, (int64_t) lay.blob_bytes(first.first))) {
+         err = "CUDA" + std::to_string(device) + " experts: " + err;
+         close(); return false;
+@@ -354,6 +383,9 @@
+         prof_mark(1);
+         auto L = strata::kernels::native_expert_layout(fmt.gu_type, fmt.d_type, fmt.n_embd, fmt.n_ff);
+         if (fmt.had_d) { L.had_block = fmt.had_block; L.d_signs = d_sh_; }
++        if (q8p_mode())
++            strata::kernels::q8p_expert_grouped(d_ptr_, d_start_, d_count_, d_dst_, d_tok_, groups_, d_q8_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s);
++        else
+         strata::kernels::native_expert_grouped(L, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
+                                                groups_, (int64_t) dst_.size(), d_q8_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s);
+     } else {

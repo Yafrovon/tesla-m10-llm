@@ -1,0 +1,58 @@
+--- /tmp/remote_experts.cpp.orig	2026-12-09 21:37:17.102260380 -0500
++++ engine/src/core/remote_experts.cpp	2026-12-09 21:37:46.282695936 -0500
+@@ -323,11 +323,25 @@
+     if (!scope.ok) { err = scope.error(device_); return false; }
+     groups_ = (int32_t) group_id_.size();
+     const cudaStream_t s = stream_;
++    // HomeAI diagnostic (patch 0005): STRATA_REMOTE_PROF=1 waits for the stream after every stage of a helper launch and prints where the time goes
++    // (measurement only: the waits serialise the helper, so the run itself is slower).
++    static const bool prof = [] { const char* v = std::getenv("STRATA_REMOTE_PROF"); return v && v[0] == '1'; }();
++    static double prof_ms[16][5] = {};
++    static long long prof_n[16] = {}, prof_groups[16] = {}, prof_entries[16] = {};
++    auto prof_t = std::chrono::steady_clock::now();
++    auto prof_mark = [&](int stage) {
++        if (!prof) return;
++        cudaStreamSynchronize(s);
++        const auto now = std::chrono::steady_clock::now();
++        prof_ms[device_ & 15][stage] += std::chrono::duration<double, std::milli>(now - prof_t).count();
++        prof_t = now;
++    };
+     const bool staged =
+         (zero_copy_ || check(cudaMemcpyAsync(d_x_, h_x_, (size_t) n_tok * H * sizeof(float), cudaMemcpyHostToDevice, s), "copy input", err, device_)) &&
+         check(cudaMemcpyAsync(d_meta_, h_meta_, sizeof(RemoteMeta) + (reduce ? remote_opt_->metadata_bytes() : 0),
+                               cudaMemcpyHostToDevice, s), "copy group metadata", err, device_);
+     if (!staged) return false;
++    prof_mark(0);
+     const auto& lay = strata::kernels::cpu::expert_layout();
+     if (lay.native) {
+         const auto& fmt = lay.fmt[(size_t) layer];
+@@ -337,6 +351,7 @@
+             xe = d_xr_;
+         }
+         strata::kernels::quantize_q8_1_rows(xe, n_tok, H, d_q8_, s);
++        prof_mark(1);
+         auto L = strata::kernels::native_expert_layout(fmt.gu_type, fmt.d_type, fmt.n_embd, fmt.n_ff);
+         if (fmt.had_d) { L.had_block = fmt.had_block; L.d_signs = d_sh_; }
+         strata::kernels::native_expert_grouped(L, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
+@@ -347,11 +362,21 @@
+                                                groups_, (int64_t) dst_.size(), d_q8_, d_scales_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s,
+                                                (int) n_tok);
+     }
++    prof_mark(2);
+     const uint64_t compact_bytes = (uint64_t) (reduce ? n_tok : dst_.size()) * H * sizeof(float);
+     if (reduce) {
+         if (!remote_opt_->reduce(*this, (RemoteMeta*) d_meta_ + 1, err)) return false;
+     } else if (!zero_copy_ && !check(cudaMemcpyAsync(h_out_, d_out_, (size_t) compact_bytes, cudaMemcpyDeviceToHost, s),
+                "copy results", err, device_)) return false;
++    prof_mark(3);
++    if (prof) {
++        const int d = device_ & 15;
++        ++prof_n[d]; prof_groups[d] += groups_; prof_entries[d] += (long long) dst_.size();
++        if (prof_n[d] % 2000 == 0)
++            std::fprintf(stderr, "strata remote prof: CUDA%d %lld launches, per launch: %.1f experts, %.1f entries; ms: stage copies %.3f, quantize %.3f, expert kernels %.3f, result copy %.3f\n",
++                         device_, prof_n[d], (double) prof_groups[d] / prof_n[d], (double) prof_entries[d] / prof_n[d], prof_ms[d][0] / prof_n[d], prof_ms[d][1] / prof_n[d],
++                         prof_ms[d][2] / prof_n[d], prof_ms[d][3] / prof_n[d]);
++    }
+     ++launched_layers_;
+     returned_bytes_ += compact_bytes;
+     full_row_bytes_ += (uint64_t) n * H * sizeof(float);

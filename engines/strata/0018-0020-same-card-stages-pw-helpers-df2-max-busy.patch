@@ -1,0 +1,71 @@
+--- a/engine/src/program/generate.cpp	2026-12-10 12:59:51.219773202 -0500
++++ b/engine/src/program/generate.cpp	2026-12-10 18:02:35.345303649 -0500
+@@ -5015,6 +5015,14 @@
+             for (int d = 1; d < n_dev && (split_auto || split_devs.size() < split_at.size()); ++d) split_devs.push_back(d);
+         if (ok && !split_auto && split_devs.empty() && split_at.size() == 1) split_devs.push_back(0);   // one GPU
+         split_same = ok && split_devs.size() == 1 && split_devs[0] == 0 && !split_auto;
++        // HomeAI patch 0018 (experiment): STRATA_SPLIT_SAME_REAL=1 - `--layer-split K --split-device 0` as a REAL second stage that happens to sit on
++        // CUDA0, so --batch slots can run as pipelined groups on one card: group A in the later layers while group B is in the first ones, each
++        // alternating between the card and the expert pool / helper GPUs (which a serial window leaves idle about half of every step).
++        static const bool same_real = [] { const char* v = std::getenv("STRATA_SPLIT_SAME_REAL"); return v && v[0] == '1'; }();
++        if (split_same && same_real) {
++            split_same = false;
++            std::fprintf(stderr, "strata generate: STRATA_SPLIT_SAME_REAL=1: the second stage of the layer split is a real stage on CUDA0 (HomeAI patch 0018, experiment)\n");
++        }
+         if (split_same && o.conversation_cache_mib > 0 && o.conversation_cache_slots > 0 && o.prompt_cache > 0) {
+             std::fprintf(stderr, "strata serve: conversation parking does not support a layer split on one GPU "
+                                  "(--split-device 0); disable parking with --conversation-cache-mib 0\n");
+@@ -5049,8 +5057,8 @@
+             ok = (split_auto || split_at.size() == split_devs.size()) && split_devs.size() < (size_t) SplitDrive::kMax;
+             for (size_t i = 0; ok && i < split_at.size(); ++i) ok = split_at[i] >= 2 && (i == 0 || split_at[i] > split_at[i - 1]);
+             for (size_t i = 0; ok && !split_same && i < split_devs.size(); ++i) {
+-                ok = split_devs[i] > 0 && split_devs[i] < n_dev;
+-                for (size_t j = 0; ok && j < i; ++j) ok = split_devs[i] != split_devs[j];
++                ok = (split_devs[i] > 0 || same_real) && split_devs[i] < n_dev;
++                for (size_t j = 0; ok && j < i && !same_real; ++j) ok = split_devs[i] != split_devs[j];   // (patch 0018: several real stages on CUDA0)
+             }
+         }
+         if (!ok) {
+@@ -6868,7 +6876,8 @@
+                         : o.mtp.empty() || o.spec < 2 ? "it needs the MTP drafter (--mtp, --spec)"
+                         : batch_blocks_pw ? "not with --batch slots (STRATA_PW_WITH_BATCH=1 keeps it for the solo path)"
+                         : o.peer_device >= 1 ? "not with --peer-device"
+-                        : helpers ? "not with the helper caches (--expert-cache-device1..3, --remote-expert-opt)"
++                        // HomeAI patch 0019 (experiment): STRATA_PW_WITH_HELPERS=1 keeps the pipelined windows with helper caches
++                        : helpers && std::getenv("STRATA_PW_WITH_HELPERS") == nullptr ? "not with the helper caches (--expert-cache-device1..3, --remote-expert-opt)"
+ #ifdef STRATA_WITH_LOOP
+                         : strata::kernels::loop_adapter().loaded() ? "not with --loop-adapter (a cut inside the recurrent core visits the stages in turn)"
+ #endif
+@@ -6946,7 +6955,7 @@
+         GpuStage& st = *stages.back();
+         st.dev = split_devs[i];
+         double free_gib = 0;
+-        if (!strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
++        if (st.dev != 0 /* HomeAI patch 0018: a real stage on CUDA0 has its context already */ && !strata::core::RemoteExperts::preflight(st.dev, free_gib, err)) {
+             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
+             return 1;
+         }
+@@ -10323,6 +10332,11 @@
+             const int64_t b = native_pack ? strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(pr.first), slot_guard)
+                                           : (int64_t) lay.max_blob;
+             if (used + b > room) break;
++            {   // HomeAI patch 0018: STRATA_STAGE_CACHE_SLOTS=N caps every later stage's expert cache (several real stages on one card: the
++                // first later stage would otherwise take all the room and leave the next ones none)
++                static const long long cap = [] { const char* v = std::getenv("STRATA_STAGE_CACHE_SLOTS"); return v ? std::atoll(v) : 0LL; }();
++                if (cap > 0 && (long long) sized.size() >= cap) break;
++            }
+             used += b;
+             sized.push_back((int64_t) nib::slot_bytes(pr.first));
+         }
+@@ -17685,7 +17699,10 @@
+                 int act_ids[64] = {}, nact = 0;
+                 for (size_t b = 0; b < bs.size() && nact < (int) (sizeof act_ids / sizeof act_ids[0]); ++b)
+                     if (bs[b].active) act_ids[nact++] = (int) b;
+-                const int spare = std::max(0, win_cap - nact);
++                // HomeAI patch 0020: STRATA_BATCH_DF2_MAX_BUSY=N - with more than N busy slots a round carries no draft rows (the slot drafters then do
++                // no work, as in a round with no spare row); measured on 2070 + M10: drafts help with 1-2 busy slots and cost 15-20% of the total at 4
++                static const int df2_max_busy = [] { const char* v = std::getenv("STRATA_BATCH_DF2_MAX_BUSY"); return v ? std::atoi(v) : 0; }();
++                const int spare = df2_max_busy > 0 && nact > df2_max_busy ? 0 : std::max(0, win_cap - nact);
+                 for (int k = 0; k < nact && nact > 0; ++k) {
+                     const BSlot& q = bs[(size_t) act_ids[k]];
+                     int want = spare / nact + (k < spare % nact ? 1 : 0);

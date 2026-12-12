@@ -1,0 +1,325 @@
+--- /tmp/remote_experts.cpp.p11	2026-12-10 02:47:35.353519721 -0500
++++ src/core/remote_experts.cpp	2026-12-10 03:42:42.871387608 -0500
+@@ -1,4 +1,7 @@
+ #include "strata/core/remote_experts.hpp"
++#include "strata/core/pf_helper_share.hpp"   // HomeAI patch 0012
++#include <future>
++#include <thread>
+ #include "strata/core/device.hpp"   // primary_device() (STRATA_PRIMARY_DEVICE)
+ #include "strata/core/remote_expert_opt.hpp"
+ 
+@@ -48,6 +51,8 @@
+     return n;
+ }
+ int q8s_opened = 0;                                              // helpers opened so far = the next slice index
++std::vector<strata::core::RemoteExperts*> q8s_helpers;           // patch 0012: the helpers in slice order (the prompt-reading share)
++bool q8s_pf_run(int64_t layer, const float* x, int64_t T, const strata::core::PfHelperJob* jobs, int n, std::string& err);
+ std::vector<std::pair<int32_t, int32_t>> q8s_list;               // the experts slice 0 took: every later slice holds exactly these
+ }
+ namespace {
+@@ -217,6 +222,19 @@
+         close(); return false;
+     }
+     if (q8s && q8s_slice_ == 0) q8s_list = selected;
++    if (q8s) {   // patch 0012: once every slice is open the helpers can take part of the prompt path's CPU share (STRATA_PF_HELPER_FRAC)
++        if (q8s_slice_ == 0) q8s_helpers.clear();
++        q8s_helpers.push_back(this);
++        const char* fv = std::getenv("STRATA_PF_HELPER_FRAC");
++        const double frac = fv ? std::atof(fv) : 0.0;
++        if (q8s_slice_ == q8s - 1 && frac > 0.0) {
++            auto& hs = strata::core::g_pf_helper_share;
++            hs.frac = std::min(frac, 1.0);
++            hs.holds = [](int64_t l, int32_t e) { return !q8s_helpers.empty() && q8s_helpers[0]->holds(l, e); };
++            hs.run = q8s_pf_run;
++            std::fprintf(stderr, "strata generate: STRATA_PF_HELPER_FRAC=%.2f: the helper GPUs take that part of the prompt path's CPU-share rows (HomeAI patch 0012)\n", hs.frac);
++        }
++    }
+     std::vector<int64_t> sizes;
+     if (lay.native) {
+         sizes.reserve(selected.size());
+@@ -442,6 +460,147 @@
+     return true;
+ }
+ 
++// ---- HomeAI patch 0012: prompt reading on the helpers -------------------------------------------------------------------------------
++bool RemoteExperts::pf_batch(int64_t layer, const float* x_host, int n_tok, bool upload_x, const int32_t* experts, const int32_t* start, int n_groups,
++                             const int32_t* tok, int n_entries, float* out_host, std::string& err) {
++    if (q8s_slice_ < 0 || n_groups <= 0 || n_groups > kPfGroups || n_entries <= 0 || n_entries > kPfEnt || n_tok > kPfTok) {
++        err = "prefill helper share: batch outside its limits";
++        return false;
++    }
++    DeviceScope scope(device_);
++    if (!scope.ok) { err = scope.error(device_); return false; }
++    struct Meta { unsigned long long ptr[kPfGroups]; int32_t start[kPfGroups + 1]; int32_t count; int32_t dst[kPfEnt]; int32_t tok[kPfEnt]; };
++    const int ffs = 512 / q8s_slices();
++    if (d_pf_out_ == nullptr) {
++        const bool ok =
++            check(cudaMalloc((void**) &d_pf_x_, (size_t) kPfTok * H * sizeof(float)), "prefill share input", err, device_) &&
++            check(cudaMalloc((void**) &d_pf_q8_, (size_t) kPfTok * (H / 32) * 36), "prefill share activations", err, device_) &&
++            check(cudaMalloc((void**) &d_pf_hq_, (size_t) kPfEnt * (ffs / 32) * 36), "prefill share intermediates", err, device_) &&
++            check(cudaMalloc(&d_pf_meta_, sizeof(Meta)), "prefill share metadata", err, device_) &&
++            check(cudaHostAlloc(&h_pf_meta_, sizeof(Meta), cudaHostAllocPortable), "prefill share metadata staging", err, device_) &&
++            check(cudaMalloc((void**) &d_pf_out_, (size_t) kPfEnt * H * sizeof(float)), "prefill share rows", err, device_);
++        if (!ok) { d_pf_out_ = nullptr; return false; }
++    }
++    auto* hm = (Meta*) h_pf_meta_;
++    for (int g = 0; g < n_groups; ++g) {
++        const int32_t slot = cache_.slot_of(layer, experts[g]);
++        if (slot < 0) { err = "prefill helper share: an expert the helper does not hold"; return false; }
++        hm->ptr[g] = (unsigned long long) cache_.device_slot(slot);
++        hm->start[g] = start[g];
++    }
++    hm->start[n_groups] = start[n_groups];
++    hm->count = n_groups;
++    for (int i = 0; i < n_entries; ++i) { hm->dst[i] = i; hm->tok[i] = tok[i]; }
++    const cudaStream_t s = stream_;
++    auto* dm = (Meta*) d_pf_meta_;
++    if (upload_x) {
++        if (!check(cudaMemcpyAsync(d_pf_x_, x_host, (size_t) n_tok * H * sizeof(float), cudaMemcpyHostToDevice, s), "prefill share input copy", err, device_)) return false;
++        strata::kernels::quantize_q8_1_rows(d_pf_x_, n_tok, H, d_pf_q8_, s);
++    }
++    if (!check(cudaMemcpyAsync(d_pf_meta_, h_pf_meta_, sizeof(Meta), cudaMemcpyHostToDevice, s), "prefill share metadata copy", err, device_)) return false;
++    strata::kernels::q8p_expert_grouped(dm->ptr, dm->start, &dm->count, dm->dst, dm->tok, n_groups, d_pf_q8_, d_pf_hq_, d_pf_out_, s, ffs);
++    return check(cudaMemcpyAsync(out_host, d_pf_out_, (size_t) n_entries * H * sizeof(float), cudaMemcpyDeviceToHost, s), "prefill share rows copy", err, device_);
++}
++
++bool RemoteExperts::pf_wait(std::string& err) {
++    DeviceScope scope(device_);
++    if (!scope.ok) { err = scope.error(device_); return false; }
++    return check(cudaStreamSynchronize(stream_), "prefill share wait", err, device_);
++}
++
++namespace {
++// The prompt path's helper share (pf_helper_share.hpp): jobs are whole experts with their tokens of the chunk; batches of up to kPfEnt entries run on
++// every helper at once (each its slice), and the partial rows are added into the jobs' rows.
++bool q8s_pf_run(int64_t layer, const float* x, int64_t T, const strata::core::PfHelperJob* jobs, int n, std::string& err) {
++    const int nh = (int) q8s_helpers.size();
++    if (nh == 0 || nh != q8s_slices() || n <= 0) { err = "prefill helper share: no sliced helpers"; return false; }
++    static float* h_x = nullptr;                       // the needed tokens' activations, compacted (pinned)
++    static std::vector<float*> h_out;                  // one pinned row buffer per helper
++    static std::mutex mu;
++    std::lock_guard<std::mutex> lock(mu);
++    if (h_x == nullptr) {
++        if (cudaHostAlloc((void**) &h_x, (size_t) RemoteExperts::kPfTok * H * sizeof(float), cudaHostAllocPortable) != cudaSuccess) { h_x = nullptr; err = "prefill helper share: pinned input"; return false; }
++        h_out.assign((size_t) nh, nullptr);
++        for (int d = 0; d < nh; ++d)
++            if (cudaHostAlloc((void**) &h_out[(size_t) d], (size_t) RemoteExperts::kPfEnt * H * sizeof(float), cudaHostAllocPortable) != cudaSuccess) { err = "prefill helper share: pinned rows"; return false; }
++    }
++    if (T > RemoteExperts::kPfTok) { err = "prefill helper share: chunk too long"; return false; }
++    // STRATA_PF_HELPER_PROF=1: where a call spends its time (printed every 100 calls)
++    static const bool pf_prof = [] { const char* v = std::getenv("STRATA_PF_HELPER_PROF"); return v && v[0] == '1'; }();
++    static double pp_ms[4] = {};
++    static long long pp_calls = 0, pp_entries = 0, pp_groups = 0, pp_batches = 0, pp_tok = 0;
++    auto pp_t = std::chrono::steady_clock::now();
++    auto pp_mark = [&](int k) { if (!pf_prof) return; const auto now = std::chrono::steady_clock::now(); pp_ms[k] += std::chrono::duration<double, std::milli>(now - pp_t).count(); pp_t = now; };
++    std::vector<int32_t> ci((size_t) T, -1);
++    int n_need = 0;
++    for (int j = 0; j < n; ++j)
++        for (int r = 0; r < jobs[j].nt; ++r) {
++            const int32_t t = jobs[j].toks[r];
++            if (ci[(size_t) t] < 0) { ci[(size_t) t] = n_need; std::memcpy(h_x + (size_t) n_need * H, x + (size_t) t * H, (size_t) H * sizeof(float)); ++n_need; }
++        }
++    pp_mark(0);
++    if (pf_prof) { ++pp_calls; pp_tok += n_need; pp_groups += n; for (int j = 0; j < n; ++j) pp_entries += jobs[j].nt; }
++    std::vector<int32_t> experts, start, tok;
++    bool first = true;
++    int carry_r0 = 0;   // rows of jobs[j0] already sent (an expert wider than a batch)
++    for (int j0 = 0; j0 < n;) {
++        experts.clear(); start.clear(); tok.clear();
++        int j1 = j0;
++        // (an expert with more tokens than a batch holds is split over batches by its rows)
++        struct Part { int job, r0, nr; };
++        std::vector<Part> parts;
++        int ne = 0;
++        while (j1 < n && (int) experts.size() < RemoteExperts::kPfGroups && ne < RemoteExperts::kPfEnt) {
++            const int left = jobs[j1].nt - carry_r0;
++            const int nr = std::min(left, RemoteExperts::kPfEnt - ne);
++            experts.push_back(jobs[j1].expert);
++            start.push_back(ne);
++            for (int r = 0; r < nr; ++r) tok.push_back(ci[(size_t) jobs[j1].toks[carry_r0 + r]]);
++            parts.push_back({j1, carry_r0, nr});
++            ne += nr;
++            if (nr == left) { ++j1; carry_r0 = 0; } else { carry_r0 += nr; break; }
++        }
++        start.push_back(ne);
++        for (int d = 0; d < nh; ++d)
++            if (!q8s_helpers[(size_t) d]->pf_batch(layer, h_x, n_need, first, experts.data(), start.data(), (int) experts.size(), tok.data(), ne, h_out[(size_t) d], err)) return false;
++        pp_mark(1);
++        for (int d = 0; d < nh; ++d)
++            if (!q8s_helpers[(size_t) d]->pf_wait(err)) return false;
++        pp_mark(2);
++        if (pf_prof) ++pp_batches;
++        // add the helpers' partial rows into the jobs' rows (a few threads: this is tens of MB per batch)
++        const int nthr = 8;
++        std::vector<std::future<void>> fs;
++        for (int th = 0; th < nthr; ++th)
++            fs.push_back(std::async(std::launch::async, [&, th] {
++                int i = 0;
++                for (const Part& p : parts)
++                    for (int r = 0; r < p.nr; ++r, ++i) {
++                        if (i % nthr != th) continue;
++                        float* o = jobs[p.job].out + (size_t) (p.r0 + r) * H;
++                        const float* a = h_out[0] + (size_t) i * H;
++                        if (nh == 4) {
++                            const float* b = h_out[1] + (size_t) i * H; const float* c = h_out[2] + (size_t) i * H; const float* e = h_out[3] + (size_t) i * H;
++                            for (int64_t k = 0; k < H; ++k) o[k] = (a[k] + b[k]) + (c[k] + e[k]);
++                        } else {
++                            for (int64_t k = 0; k < H; ++k) o[k] = a[k];
++                            for (int d = 1; d < nh; ++d) { const float* b = h_out[(size_t) d] + (size_t) i * H; for (int64_t k = 0; k < H; ++k) o[k] += b[k]; }
++                        }
++                    }
++            }));
++        for (auto& f : fs) f.get();
++        pp_mark(3);
++        first = false;
++        j0 = j1;
++    }
++    if (pf_prof && pp_calls % 100 == 0)
++        std::fprintf(stderr, "strata pf helper prof: %lld calls, per call: %.0f experts, %.0f entries, %.0f tokens, %.2f batches; ms: compact x %.2f, stage+launch %.2f, wait for the helpers %.2f, add rows %.2f\n",
++                     pp_calls, (double) pp_groups / pp_calls, (double) pp_entries / pp_calls, (double) pp_tok / pp_calls, (double) pp_batches / pp_calls,
++                     pp_ms[0] / pp_calls, pp_ms[1] / pp_calls, pp_ms[2] / pp_calls, pp_ms[3] / pp_calls);
++    return true;
++}
++}  // namespace
++
+ bool RemoteExperts::finish(float* out, std::string& err) {
+     if (group_id_.empty()) return true;
+     DeviceScope scope(device_);
+--- /tmp/remote_experts.hpp.p10	2026-12-10 02:47:35.354702189 -0500
++++ include/strata/core/remote_experts.hpp	2026-12-10 02:47:35.365371011 -0500
+@@ -62,6 +62,14 @@
+     bool copy_cached_blobs(const int32_t* layers, const int32_t* experts, uint8_t* const* dst, size_t n,
+                            uint8_t* hit, std::string& err);
+ 
++    /// HomeAI patch 0012: queue one batch of prompt-reading groups on this helper (its slice of each expert): x_host is [n_tok][n_embd] floats
++    /// (pinned; uploaded and quantized when upload_x), group g = experts[g] with entries [start[g], start[g + 1]) reading x rows tok[i]; the partial
++    /// rows land in out_host ([n_entries][n_embd], pinned).  pf_wait() waits for it.
++    bool pf_batch(int64_t layer, const float* x_host, int n_tok, bool upload_x, const int32_t* experts, const int32_t* start, int n_groups,
++                  const int32_t* tok, int n_entries, float* out_host, std::string& err);
++    bool pf_wait(std::string& err);
++    static constexpr int kPfTok = 4096, kPfEnt = 4096, kPfGroups = 256;
++
+ private:
+     friend class RemoteExpertOpt;
+     RemoteExpertOpt* remote_opt_ = nullptr;
+@@ -84,6 +92,13 @@
+     float* z_x_ = nullptr;     ///< h_x_ as the helper GPU sees it (zero-copy: no input copy per layer)
+     float* z_out_ = nullptr;   ///< h_out_ as the helper GPU sees it (zero-copy: no result copy)
+     bool zero_copy_ = false;
++    // HomeAI patch 0012 (prompt reading on the helpers): device and pinned buffers, allocated on first use
++    float* d_pf_x_ = nullptr;
++    uint8_t* d_pf_q8_ = nullptr;
++    uint8_t* d_pf_hq_ = nullptr;
++    float* d_pf_out_ = nullptr;
++    void* d_pf_meta_ = nullptr;
++    void* h_pf_meta_ = nullptr;
+     int q8s_slice_ = -1;       ///< HomeAI patch 0010 (STRATA_REMOTE_Q8S): which slice of every expert this helper holds; -1 = whole experts
+     float* d_out_ = nullptr;
+     uint8_t* d_q8_ = nullptr;
+--- /tmp/prefill.cpp.orig	2026-12-10 02:47:35.356023229 -0500
++++ src/prefill/prefill.cpp	2026-12-10 02:47:35.368142076 -0500
+@@ -41,6 +41,7 @@
+ #include "strata/core/pinned_ring.hpp"
+ #include "strata/core/progress.hpp"
+ #include "strata/core/on_device.hpp"
++#include "strata/core/pf_helper_share.hpp"   // HomeAI patch 0012: the helper GPUs' part of the CPU share
+ #include "strata/core/stream_watch.hpp"
+ #include "strata/platform/aux_cpus.hpp"
+ 
+@@ -6578,9 +6579,35 @@
+                                                                                    m.cpu_nact.data() + (size_t) t * AB);
+                                     }
+                                 }
++                                // HomeAI patch 0012: the helper GPUs take the widest experts of the share until they hold `frac` of its rows
++                                std::vector<strata::core::PfHelperJob> hjobs;
++                                std::vector<char> on_helper;
++                                std::future<bool> hfut;
++                                std::string herr;
++                                {
++                                    auto& hs = strata::core::g_pf_helper_share;
++                                    if (hs.run && hs.frac > 0.0 && !q2) {
++                                        std::vector<std::pair<int32_t, int32_t>> wide;   // (tokens, expert)
++                                        int64_t rows_all = 0;
++                                        for (int32_t e = 0; e < m.g->n_expert; ++e)
++                                            if (on_cpu[(size_t) e]) { rows_all += m.cnt[(size_t) e]; if (hs.holds(l, e)) wide.emplace_back(m.cnt[(size_t) e], e); }
++                                        std::sort(wide.begin(), wide.end(), [](const auto& a, const auto& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
++                                        int64_t rows_h = 0;
++                                        on_helper.assign((size_t) m.g->n_expert, 0);
++                                        for (const auto& w : wide) {
++                                            if ((double) (rows_h + w.first) > hs.frac * (double) rows_all) continue;
++                                            on_helper[(size_t) w.second] = 1;
++                                            rows_h += w.first;
++                                            hjobs.push_back({w.second, src_h + (size_t) m.off[(size_t) w.second], w.first,
++                                                             m.cpu_rows + (size_t) ((int64_t) m.off[(size_t) w.second] - r0c) * N});
++                                        }
++                                        if (!hjobs.empty())
++                                            hfut = std::async(std::launch::async, [&hs, &hjobs, &herr, &m, l, T]() { return hs.run(l, m.cpu_x, T, hjobs.data(), (int) hjobs.size(), herr); });
++                                    }
++                                }
+                                 m.cpu_jobs.clear();
+                                 for (int32_t e = 0; e < m.g->n_expert; ++e) {
+-                                    if (!on_cpu[(size_t) e]) continue;
++                                    if (!on_cpu[(size_t) e] || (!on_helper.empty() && on_helper[(size_t) e])) continue;
+                                     // an expert of more than MAXT tokens (STRATA_PREFILL_CPU_SHARE_NT): jobs of MAXT tokens that share its blob; each token's row is the same bits whatever its job
+                                     for (int r0j = 0; r0j < m.cnt[(size_t) e]; r0j += strata::kernels::cpu::MAXT) {
+                                         strata::kernels::cpu::ExpertJobMulti j;
+@@ -6596,6 +6623,23 @@
+                                     }
+                                 }
+                                 cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
++                                if (hfut.valid() && !hfut.get()) {   // patch 0012: the helpers failed - the CPU computes their experts after all
++                                    static bool said = false;
++                                    if (!said) { said = true; std::fprintf(stderr, "prefill: the helper GPUs' share failed (%s): its experts run on the CPU\n", herr.c_str()); }
++                                    m.cpu_jobs.clear();
++                                    for (const auto& hj : hjobs)
++                                        for (int r0j = 0; r0j < hj.nt; r0j += strata::kernels::cpu::MAXT) {
++                                            strata::kernels::cpu::ExpertJobMulti j;
++                                            j.blob = cpu_blob[(size_t) hj.expert];
++                                            j.nt = std::min<int>(strata::kernels::cpu::MAXT, hj.nt - r0j);
++                                            for (int r = 0; r < j.nt; ++r) {
++                                                j.nact[r] = m.cpu_nact.data() + (size_t) hj.toks[r0j + r] * AB;
++                                                j.out[r] = hj.out + (size_t) (r0j + r) * N;
++                                            }
++                                            m.cpu_jobs.push_back(j);
++                                        }
++                                    cpu_pool_->run_split_multi_native(cf, m.cpu_jobs.data(), (int) m.cpu_jobs.size());
++                                }
+                                 cpu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                                 return true;
+                             });
+--- /dev/null	2026-12-09 17:50:07.466104820 -0500
++++ include/strata/core/pf_helper_share.hpp	2026-12-10 02:47:35.352334528 -0500
+@@ -0,0 +1,33 @@
++// include/strata/core/pf_helper_share.hpp - HomeAI patch 0012: the helper GPUs' share of PROMPT READING.
++//
++// The prompt path already hands experts that few tokens of a chunk route to the CPU pool (the "CPU share", prefill.cpp): their rows are computed
++// off the card and uploaded, so their weights never cross the primary card's PCIe link.  With sliced helper caches (STRATA_REMOTE_Q8S) the helper GPUs
++// hold a slice of nearly every expert, so they can take part of that share: the prompt path gives them whole experts of the share (with all their
++// tokens of the chunk), each helper computes its slice's partial rows, and the host adds the partials into the same pinned rows the CPU share fills.
++// A header-only hook, so the prefill library does not link against the engine library that owns the helpers.
++#pragma once
++
++#include <cstdint>
++#include <functional>
++#include <string>
++
++namespace strata::core {
++
++struct PfHelperJob {
++    int32_t expert = 0;
++    const int32_t* toks = nullptr;   ///< the chunk rows (token indices) this expert is routed by
++    int32_t nt = 0;
++    float* out = nullptr;            ///< nt rows of n_embd floats, contiguous (pinned host memory)
++};
++
++struct PfHelperShare {
++    /// Whether the helpers hold (layer, expert).  Empty: no helper share.
++    std::function<bool(int64_t layer, int32_t expert)> holds;
++    /// Compute the jobs' rows from the chunk's activations x ([T][n_embd] floats on the host).  Blocking.  false + err: nothing usable was written.
++    std::function<bool(int64_t layer, const float* x, int64_t T, const PfHelperJob* jobs, int n, std::string& err)> run;
++    double frac = 0.0;               ///< STRATA_PF_HELPER_FRAC: the part of the CPU share's rows the helpers take (0 = off)
++};
++
++inline PfHelperShare g_pf_helper_share;
++
++}  // namespace strata::core

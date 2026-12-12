@@ -1,0 +1,63 @@
+--- /tmp/remote_expert_opt.cu.p15	2026-12-10 07:32:50.402295811 -0500
++++ src/core/remote_expert_opt.cu	2026-12-10 07:32:50.404658656 -0500
+@@ -499,3 +499,17 @@
+     else q8p_unlayout_kernel<128><<<dim3(gx, (unsigned) n), 256, 0, s>>>(slot_ptr, out);
+ }
+ }  // namespace strata::kernels
++
++// HomeAI patch 0016: STRATA_REMOTE_KEEPWARM=<iterations> - one tiny busy kernel per helper launch on a second, low-priority stream, so a die that
++// only works ~0.3 ms of every ~0.7 ms layer still looks busy to the driver and keeps its top clock level (the dies sit at 1032 MHz in decode and
++// reach 1150 MHz under sustained load).  One block of 32 threads: a fraction of one of the five SMs.
++namespace strata::kernels {
++namespace {
++__global__ void q8p_spin_kernel(int iters, unsigned* sink) {
++    unsigned v = threadIdx.x + 1;
++    for (int i = 0; i < iters; ++i) v = v * 1664525u + 1013904223u;
++    if (threadIdx.x == 0) *sink = v;
++}
++}  // namespace
++void q8p_spin(int iters, unsigned* sink, void* stream) { q8p_spin_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(iters, sink); }
++}  // namespace strata::kernels
+--- /tmp/remote_experts.cpp.p15	2026-12-10 07:32:50.403587988 -0500
++++ src/core/remote_experts.cpp	2026-12-10 07:32:50.414377230 -0500
+@@ -29,6 +29,7 @@
+ void q8p_relayout(const uint8_t* blob, size_t up_off, size_t down_off, uint8_t* dst, int slice, int nslices);
+ size_t q8p_slot_bytes(int nslices);
+ void q8p_unlayout(const unsigned long long* slot_ptr, int n, uint8_t* out, void* stream, int ffs);
++void q8p_spin(int iters, unsigned* sink, void* stream);
+ }
+ namespace strata::core {
+ namespace {
+@@ -468,6 +469,21 @@
+                          device_, prof_n[d], (double) prof_groups[d] / prof_n[d], (double) prof_entries[d] / prof_n[d], prof_ms[d][0] / prof_n[d], prof_ms[d][1] / prof_n[d],
+                          prof_ms[d][2] / prof_n[d], prof_ms[d][3] / prof_n[d]);
+     }
++    {   // patch 0016: keep the die looking busy between launches (one small kernel at a time on its own low-priority stream)
++        static const int warm_iters = [] { const char* v = std::getenv("STRATA_REMOTE_KEEPWARM"); return v ? std::atoi(v) : 0; }();
++        if (warm_iters > 0) {
++            if (warm_stream_ == nullptr) {
++                int lo = 0, hi = 0;
++                cudaDeviceGetStreamPriorityRange(&lo, &hi);
++                if (cudaStreamCreateWithPriority(&warm_stream_, cudaStreamNonBlocking, lo) != cudaSuccess || cudaMalloc((void**) &d_warm_sink_, sizeof(unsigned)) != cudaSuccess) {
++                    warm_stream_ = nullptr;
++                    (void) cudaGetLastError();
++                }
++            }
++            if (warm_stream_ != nullptr && cudaStreamQuery(warm_stream_) == cudaSuccess) strata::kernels::q8p_spin(warm_iters, d_warm_sink_, warm_stream_);
++            (void) cudaGetLastError();
++        }
++    }
+     ++launched_layers_;
+     returned_bytes_ += compact_bytes;
+     full_row_bytes_ += (uint64_t) n * H * sizeof(float);
+--- /tmp/remote_experts.hpp.p15	2026-12-10 07:32:50.404658656 -0500
++++ include/strata/core/remote_experts.hpp	2026-12-10 07:32:50.414125444 -0500
+@@ -123,6 +123,8 @@
+     void* h_un_ptr_ = nullptr;
+     uint8_t* h_un_down_ = nullptr;
+     int un_n_ = 0;
++    cudaStream_t warm_stream_ = nullptr;   ///< HomeAI patch 0016 (STRATA_REMOTE_KEEPWARM)
++    unsigned* d_warm_sink_ = nullptr;
+     int q8s_slice_ = -1;       ///< HomeAI patch 0010 (STRATA_REMOTE_Q8S): which slice of every expert this helper holds; -1 = whole experts
+     float* d_out_ = nullptr;
+     uint8_t* d_q8_ = nullptr;
