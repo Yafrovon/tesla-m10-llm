@@ -1,8 +1,8 @@
 # Tesla M10 for local LLM inference
 
-[Build and run](engines/README.md) · [Interactive charts (download HTML)](results/q8-gpu-comparison.html) · [Benchmark workbook](results/strata-ab-results.xlsx)
+Could a Tesla M10 speed up mixture-of-experts LLM inference by running experts that don’t fit on the primary GPU? When we started this project in December 2026, about $100 bought an M10 with 32 GB of GDDR5 spread across four GPUs. Running those experts on the CPU from system RAM can slow down token generation, so we tried splitting the work across the M10’s four GPUs. In our single-stream Q8 benchmarks, **one M10 increased token generation speed by 51–73%** over CPU/RAM offloading across NVIDIA cards from Pascal through Blackwell and AMD’s Radeon RX Vega 56. The Vega result suggests other AMD architectures are worth testing, and adding a second M10 delivered further gains, particularly with concurrent requests. This repository includes the modified engines, tuned configurations, benchmarks and findings so you can reproduce the experiments and build on them.
 
-Each Tesla M10 adds four GPU dies that share the work of running mixture-of-experts layers alongside the main GPU.
+[Build and run](engines/README.md) · [Interactive charts (download HTML)](results/q8-gpu-comparison.html) · [Benchmark workbook](results/strata-ab-results.xlsx)
 
 ## Qwen4-35B-A3B Q8 · Single-stream generation
 
