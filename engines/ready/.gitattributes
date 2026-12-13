@@ -1,0 +1,7 @@
+*.tar.gz binary
+*.bin binary
+*.patch -text whitespace=-trailing-space,-space-before-tab
+*.json text eol=lf
+*.csv text eol=lf
+*.py text eol=lf
+SHA256SUMS text eol=lf

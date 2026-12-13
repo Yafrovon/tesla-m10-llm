@@ -1,5 +1,7 @@
 # Tesla M10 for local LLM inference
 
+**[Build and run the four GPU families](engines/ready/README.md)** on Linux. Includes GTX 1080, Quadro P4000, RTX 2070 SUPER, RTX 5070 and Vega 56 presets for one or two M10s.
+
 One Tesla M10 contains four Maxwell GPU dies. These experiments use the four dies to compute slices of mixture-of-experts layers alongside a main GPU and system RAM.
 
 ![Q8 generation speed by GPU with and without the M10](results/q8-gpu-comparison.png)
@@ -26,6 +28,6 @@ Values are generated tokens per second for Qwen4-35B-A3B with Q8 weights, one st
 - [Benchmarks](tests/README.md) for the workloads, SQL grader and M10 kernel tests.
 - [Agent handoff](AGENTS.md) for porting the changes to another checkout.
 
-This source collection records the tested hardware configurations. A clean upstream build and hardware reproduction from this repository are pending.
+The [source bundles and launch presets](engines/ready/README.md) include the measured expert profile and model preparation steps. Published rates come from the original hardware runs. Independent hardware reproduction is pending.
 
 [Experiment history](results/experiment-history.csv) collects 1146 distinct run IDs in the available local snapshots. Empty cells indicate missing measurements. This archive includes other weights, experimental configurations and failures. Use the six-row chart CSV for the matched Q8 comparison.
