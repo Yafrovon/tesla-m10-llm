@@ -1,0 +1,6 @@
+gpu,baseline,one_m10,two_m10s,one_concurrent,one_requests,two_concurrent,two_requests,baseline_source,one_source,two_source,concurrency_source
+RTX 5070,109.6,188.4,201.6,198.1,4,272.9,7,20261211-075908-basalt-q8gguf-5070,s17-one-full-fix + s17-one-full-confirm,S19 direct mean of six screens,S16 + S20
+RTX 2070 SUPER,71.8,108.6,122.8,129.3,8,145.2,8,20261210-095825-q8-2070best,20261210-100014-q8-m10final,S23 r512p0d35s8c850 + hold,S25 independent primary screens
+GTX 1080,50.2,86.7,107.9,62.8,2,125.0,8,20261211-162716-b450-thp-q8-alone,20261211-160921-b450-thp-q8-m10,S21 dual512 mean of three screens,B450 two slots + S21 eight slots
+Quadro P4000,,75.4,85.2,83.3,8,96.1,8,,S25 soloone-1,S24 v512p0d50s8c850 VRAM,S25 soloonemulti-8 + solotwo-8
+RX Vega 56,44.3,71.4,77.2,70.6,8,81.2,8,S30 run 36,S30 run 35,S30 run 39,S26 batchone + S27 v2814_batchtwo
