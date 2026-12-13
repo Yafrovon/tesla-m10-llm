@@ -1,0 +1,114 @@
+{
+  "5070": {
+    "build": "blackwell",
+    "source": "20261212-123637-s19-d-screen-1",
+    "boards": 2,
+    "env": {
+      "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+      "BASALT_HELPER_MAXT": "32",
+      "BASALT_HELPER_ALL": "1",
+      "BASALT_HELPER_GROUPS": "2",
+      "S19_FAST": "1"
+    },
+    "parallel": 1,
+    "serve": [
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "{port}",
+      "--health-loading",
+      "503",
+      "--kv",
+      "int8",
+      "--max-context",
+      "204800",
+      "--ple-io",
+      "ram"
+    ],
+    "mode": "base"
+  },
+  "5070-8": {
+    "build": "blackwell",
+    "source": "20261212-152724-s20-m8-conc-up",
+    "boards": 2,
+    "env": {
+      "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+      "BASALT_HELPER_MAXT": "64",
+      "BASALT_HELPER_ALL": "1",
+      "BASALT_HELPER_GROUPS": "2",
+      "S20_SINGLE": "1",
+      "S20_BROADCAST": "1"
+    },
+    "parallel": 8,
+    "serve": [
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "{port}",
+      "--health-loading",
+      "503",
+      "--kv",
+      "int8",
+      "--max-context",
+      "204800",
+      "--ple-io",
+      "ram",
+      "--max-running",
+      "8"
+    ],
+    "mode": "sum"
+  },
+  "5070-one": {
+    "build": "blackwell",
+    "source": "20261211-195832-s17-one-full-confirm",
+    "boards": 1,
+    "env": {
+      "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+      "BASALT_HELPER_MAXT": "16",
+      "S17_BRANCH": "1"
+    },
+    "parallel": 1,
+    "serve": [
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "{port}",
+      "--health-loading",
+      "503",
+      "--kv",
+      "int8",
+      "--max-context",
+      "204800",
+      "--ple-io",
+      "ram"
+    ],
+    "mode": "base"
+  },
+  "5070-one-4": {
+    "build": "blackwell",
+    "source": "20261211-174324-s16-wide-e",
+    "boards": 1,
+    "env": {
+      "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+      "BASALT_HELPER_MAXT": "16"
+    },
+    "parallel": 4,
+    "serve": [
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "{port}",
+      "--health-loading",
+      "503",
+      "--kv",
+      "int8",
+      "--max-context",
+      "204800",
+      "--ple-io",
+      "ram",
+      "--max-running",
+      "4"
+    ],
+    "mode": "base"
+  }
+}

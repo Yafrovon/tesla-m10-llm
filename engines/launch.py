@@ -3,7 +3,12 @@ import argparse,json,os,re,secrets,shutil,signal,subprocess,sys,time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
-PRESETS=json.loads((ROOT/"presets.json").read_text())
+PRESETS={}
+for family in ("pascal","turing","blackwell","vega"):
+    for key,record in json.loads((ROOT/family/"presets.json").read_text()).items():
+        if key in PRESETS or record["build"] != family:
+            raise ValueError(f"Invalid or duplicate preset {key} in {family}")
+        PRESETS[key]=record
 def require(condition,message):
     if not condition:raise SystemExit(message)
 
@@ -43,7 +48,7 @@ def serve():
     build=ROOT/"build"
     exe=build/arch/("engine-one" if rec.pop("original_prefill",False) else "engine")
     models=opt.models.resolve()
-    profile=ROOT/"profile-measured.bin"
+    profile=ROOT/"shared/profile-measured.bin"
     paths={"@profile":profile,"@gguf":models/"Qwen4-35B-A3B-Q8_0.gguf","@trunk":models/"trunk.gguf","@pack":models/"gguf-pack"}
     tag="m10"+secrets.token_hex(8)
     run=build/"sessions"/tag

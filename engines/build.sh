@@ -10,16 +10,21 @@ build_target() (
     blackwell) archive=basalt-3548683.tar.gz; sub=.; target=basalt ;;
     *) echo "Choose pascal, turing, blackwell or vega" >&2; exit 2 ;;
   esac
+  case "$name" in
+    helper|dispatch) patch="shared/$name.patch" ;;
+    *) patch="$name/engine.patch" ;;
+  esac
+  archive="shared/$archive"
   root="$base/build/$name"
   src="$root/src"
   mkdir -p "$root"
   exec 9>"$root/.lock"
   flock 9
-  sha256sum "$archive" "$name.patch" > "$root/input.new"
+  sha256sum "$archive" "$patch" > "$root/input.new"
   if [[ ! -e "$root/input" ]]; then
     mkdir "$src"
     tar -xzf "$archive" -C "$src"
-    (cd "$src/$sub"; GIT_CEILING_DIRECTORIES="$root" git apply --no-index --whitespace=nowarn "$base/$name.patch")
+    (cd "$src/$sub"; GIT_CEILING_DIRECTORIES="$root" git apply --no-index --whitespace=nowarn "$base/$patch")
     mv "$root/input.new" "$root/input"
   elif ! cmp -s "$root/input.new" "$root/input"; then
     echo "Move $root aside before rebuilding changed sources" >&2; exit 1
@@ -46,7 +51,7 @@ build_target() (
   ln -sfn "$exe" "$root/engine"
   echo "Built $root/engine"
   if [[ $name == pascal || $name == turing ]]; then
-    python3 "$base/one.py" "$root"
+    python3 "$base/shared/one.py" "$root"
   fi
 )
 sha256sum -c SHA256SUMS

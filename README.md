@@ -1,6 +1,6 @@
 # Tesla M10 for local LLM inference
 
-[Build and run](engines/ready/README.md) · [Launch presets](engines/ready/presets.json) · [Interactive charts (download HTML)](results/q8-gpu-comparison.html) · [Benchmark workbook](results/strata-ab-results.xlsx)
+[Build and run](engines/README.md) · [Interactive charts (download HTML)](results/q8-gpu-comparison.html) · [Benchmark workbook](results/strata-ab-results.xlsx)
 
 Each Tesla M10 adds four GPU dies that share the work of running mixture-of-experts layers alongside the main GPU.
 
@@ -10,11 +10,11 @@ Best supported configurations, measured in **tokens per second**. The baseline u
 
 | Main GPU | CPU/RAM baseline | +1 M10 | +2 M10s |
 |:---|---:|---:|---:|
-| RTX 5070 | 109.6 | 188.4 | **201.6** |
-| RTX 2070 SUPER | 71.8 | 108.6 | **122.8** |
-| GTX 1080 | 50.2 | 86.7 | **107.9** |
-| Quadro P4000 | — | 75.4 | **85.2** |
-| RX Vega 56 | 44.3 | 71.4 | **77.2** |
+| [RTX 5070](engines/blackwell/README.md) | 109.6 | 188.4 | **201.6** |
+| [RTX 2070 SUPER](engines/turing/README.md) | 71.8 | 108.6 | **122.8** |
+| [GTX 1080](engines/pascal/README.md) | 50.2 | 86.7 | **107.9** |
+| [Quadro P4000](engines/pascal/README.md) | — | 75.4 | **85.2** |
+| [RX Vega 56](engines/vega/README.md) | 44.3 | 71.4 | **77.2** |
 
 ![Q8 single-stream generation by main GPU and M10 count](results/q8-gpu-comparison.png)
 
@@ -29,7 +29,7 @@ Single-stream scores use the harmonic mean across Python, TypeScript and an 8K S
 
 Concurrent scores count all generated tokens over elapsed time, including prompt processing. Request counts vary by configuration. These comparisons include tuning and platform differences.
 
-[Chart data and sources](results/q8-current.csv) · [Original six runs](results/q8-runs.csv) · [Preset measurements](engines/ready/reference.csv) · [Benchmark instructions](tests/README.md)
+[Chart data and sources](results/q8-current.csv) · [Original six runs](results/q8-runs.csv) · [Preset measurements](engines/reference.csv) · [Benchmark instructions](tests/README.md)
 
 </details>
 

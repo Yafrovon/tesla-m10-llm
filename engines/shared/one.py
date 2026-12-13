@@ -6,7 +6,7 @@ out=root/"out"
 src=root/"src/engine/src"
 legacy=root/"one"
 legacy.mkdir(exist_ok=True)
-sp.run(["tar","-xzf",str(root.parents[1]/"one-board.tar.gz"),"-C",str(legacy)],check=True)
+sp.run(["tar","-xzf",str(Path(__file__).with_name("one-board.tar.gz")),"-C",str(legacy)],check=True)
 def command(target):
     line=sp.check_output(["ninja","-t","commands",target],cwd=out,text=True).splitlines()[-1]
     return shlex.split(line.split(" && ")[1] if line.startswith(": && ") else line)

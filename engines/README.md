@@ -1,23 +1,25 @@
 # Reproduce the Q8 M10 setups on Linux
 
-Start here for a new installation. These four builds use pinned source archives, one consolidated patch per target and the measured expert ranking. You can build without fetching an upstream branch or editing the old experiment scripts. Download the model separately. Run the commands below from `engines/ready` in a normal Git checkout.
+Choose your main GPU below. Its guide lists the presets and an example command. Run the shared scripts from `engines/`. The source archives and M10 helper code are included in [shared/](shared/README.md). Download weights separately.
 
 | Primary | Build | One M10 | Two M10s, single request | Two M10s, concurrent |
 |---|---|---|---|---|
-| GTX 1080 | `pascal` | `1080-one` | `1080` | `1080-8` |
-| Quadro P4000 | `pascal` | `p4000-one` | `p4000` | `p4000-8` |
-| RTX 2070 SUPER | `turing` | `2070s-one` | `2070s` | `2070s-8` |
-| RTX 5070 | `blackwell` | `5070-one` | `5070` | `5070-8` with seven active requests |
-| Radeon RX Vega 56 | `vega` | `vega-one` | `vega` | `vega-8` |
+| [GTX 1080](pascal/README.md) | `pascal` | `1080-one` | `1080` | `1080-8` |
+| [Quadro P4000](pascal/README.md) | `pascal` | `p4000-one` | `p4000` | `p4000-8` |
+| [RTX 2070 SUPER](turing/README.md) | `turing` | `2070s-one` | `2070s` | `2070s-8` |
+| [RTX 5070](blackwell/README.md) | `blackwell` | `5070-one` | `5070` | `5070-8` with seven active requests |
+| [Radeon RX Vega 56](vega/README.md) | `vega` | `vega-one` | `vega` | `vega-8` |
 
 These recommendations prioritize short Q8 generation for one user or aggregate throughput for several users. Run `python3 launch.py list` for all 27 presets. A number at the end denotes configured slots. The word `one` denotes one physical M10. All setups use a single primary.
+
+**Upgrading from the old layout?** Rebuild from `engines/` and recreate the virtual environment there. You can reuse weights with `--models ready/models` if you kept the old default model directory.
 
 ## 1. Build once per GPU family
 
 Use Linux x86-64, Python 3.12, CMake, Ninja, Git, Bash, util-linux (flock), a C++20 compiler and the matching GPU development toolkit. The lab used GCC 13, CUDA 12.4 for Maxwell, Pascal and Turing, CUDA 13.0 for Blackwell and ROCm 6.3.4 with gfx900 rocBLAS kernels for Vega. The HIP path needs access to /dev/kfd and the render device. Allow substantial system RAM for the PLE table, pinned memory and, where enabled, 31.88 GiB for experts. The WRX80 has 192 GiB. Ensure the OS allows locking the required memory.
 
 ```bash
-cd engines/ready  # from repository root
+cd engines  # from repository root
 export CUDA12=/usr/local/cuda-12.4
 export CUDA13=/usr/local/cuda-13.0
 export ROCM_PATH=/opt/rocm-6.3.4
@@ -36,7 +38,7 @@ fi
 
 Set the toolkit paths you use before building and launching. Skip unrelated exports. The build verifies checksums and creates a private tree under `build/`. Keep the tree in place. To rebuild changed sources move that family's build directory aside. Only the Blackwell main process uses CUDA 13. Vega and Blackwell each automatically build a matching CUDA 12 M10 service. Their relay uses 64 MiB of /dev/shm per die. Allow at least 512 MiB free for eight dies.
 
-**5070 driver prerequisite.** The tested machine used separate driver namespaces. Review the [driver setup](../../drivers/5070-m10/README.md) first. Supply an already configured, executable wrapper using `--wrapper /absolute/path/to/nvo-run.sh` when the primary requires it. The wrapper must preserve the Basalt environment. The helper runs outside that wrapper. This package performs no driver installation or rebinding.
+**5070 driver prerequisite.** The tested machine used separate driver namespaces. Review the [driver setup](../drivers/5070-m10/README.md) first. Supply an already configured, executable wrapper using `--wrapper /absolute/path/to/nvo-run.sh` when the primary requires it. The wrapper must preserve the Basalt environment. The helper runs outside that wrapper. This package performs no driver installation or rebinding.
 
 ## 2. Prepare weights
 
@@ -81,7 +83,7 @@ python3 tests/strata-bench.py --url http://127.0.0.1:8094 --model qwen4 \
   short_python short_typescript medium_sql
 ```
 
-Compare against [25 historical screens](reference.csv). Check all ten SQL assertions and the uncached input length. The three-task score is the harmonic mean of the three generated-token rates. SQL decode alone can be much higher. Blank means the historical record lacks the three-task screen. SQL on an eight-slot server measures a single request. For simultaneous traffic use the [concurrency harness](../../tests/strata-conc.py). Compare the same slot count, active requests, prompt reuse and model pack.
+Compare against [25 historical screens](reference.csv). Check all ten SQL assertions and the uncached input length. The three-task score is the harmonic mean of the three generated-token rates. SQL decode alone can be much higher. Blank means the historical record lacks the three-task screen. SQL on an eight-slot server measures a single request. For simultaneous traffic use the [concurrency harness](../tests/strata-conc.py). Compare the same slot count, active requests, prompt reuse and model pack.
 
 For example, with an eight-slot Strata preset running, use the following from the repository root. Keep the rounds separate when comparing cold and repeated prompts.
 
@@ -96,7 +98,7 @@ python3 tests/strata-conc.py --url http://127.0.0.1:8094 --model qwen4 \
 * **Turing.** `2070s` uses 850 local slots and 512-token chunks. `2070s-balanced` trades a little decode speed for 4,096-token prefill with 40% streaming, full coverage and borrowing. `2070s-vram` and `2070s-vram-8` omit resident RAM experts. Keep the token embedding and PLE in RAM.
 * **Blackwell.** The single-user two-board preset uses 32 rows and S19 direct summation. The eight-slot preset uses 64 rows, shared input and S20 helper summation. Keep the dispatch client and helper together.
 * **Vega.** For two boards use `vega` for the short screen or `vega-general` for longer answers. Both retain 256-token prefill. Wider borrowed workspaces produced intermittent ROCm faults. They are excluded here.
-* **Historical differences.** The [presets](presets.json) record source labels. `1080-one` reconstructs the B450 Pascal settings on the common one-board base. `2070s-one-8` lacks a saved SQL screen in the lab directory. S25 P4000 presets omit the second-primary IPC export. The combined sources include later changes than some runs, including the Pascal RAM switch, the Basalt dispatch code and Vega mode selection. Use the historical measurements as references. No end-to-end inference run from this packaged checkout has been performed.
+* **Historical differences.** Each GPU folder contains a presets.json file with source run labels. `1080-one` reconstructs the B450 Pascal settings on the common one-board base. `2070s-one-8` lacks a saved SQL screen in the lab directory. S25 P4000 presets omit the second-primary IPC export. The combined sources include later changes than some runs, including the Pascal RAM switch, the Basalt dispatch code and Vega mode selection. Use the historical measurements as references. No end-to-end inference run from this packaged checkout has been performed.
 
 ## Source provenance
 
