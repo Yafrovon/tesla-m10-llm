@@ -413,7 +413,15 @@ diff --git a/src/core/native_head.cpp b/src/core/native_head.cpp
 diff --git a/src/core/remote_expert_opt.cu b/src/core/remote_expert_opt.cu
 --- a/src/core/remote_expert_opt.cu
 +++ b/src/core/remote_expert_opt.cu
-@@ -12,7 +12,10 @@
+@@ -2,6 +2,7 @@
+ #include "strata/core/remote_experts.hpp"
+ #include "strata/core/on_device.hpp"
+ #include "strata/kernels/cpu/expert_layout.hpp"
++#include "strata/kernels/dp4a.hpp"
+ #include "strata/kernels/elementwise.hpp"
+ #include "strata/kernels/verify_kernels.hpp"
+ #include "strata/kernels/window_limits.hpp"
+@@ -12,7 +13,10 @@
  namespace strata::core {
  namespace {
  constexpr int64_t H = strata::kernels::cpu::H;
@@ -425,7 +433,7 @@ diff --git a/src/core/remote_expert_opt.cu b/src/core/remote_expert_opt.cu
  struct ReduceMeta { int32_t row[CAP]; float weight[CAP]; };
  
  bool check(cudaError_t status, std::string& err) {
-@@ -200,3 +203,982 @@
+@@ -200,3 +204,970 @@
      return true;
  }
  } // namespace strata::core
@@ -477,11 +485,8 @@ diff --git a/src/core/remote_expert_opt.cu b/src/core/remote_expert_opt.cu
 +    return v;
 +}
 +__device__ __forceinline__ int q8p_dot4(uint32_t v, uint32_t u) {
-+    int t = (int) (int8_t) (v) * (int) (int8_t) (u);
-+    t += (int) (int8_t) (v >> 8) * (int) (int8_t) (u >> 8);
-+    t += (int) (int8_t) (v >> 16) * (int) (int8_t) (u >> 16);
-+    t += ((int32_t) v >> 24) * ((int32_t) u >> 24);
-+    return t;
++    // P1: the same four signed byte products through Maxwell's vmad byte selectors (dp4a.hpp).
++    return STRATA_DP4A((int) v, (int) u, 0);
 +}
 +
 +// gate + up + SwiGLU + q8_1 of the intermediates (patch 0008: the second form of this kernel).  grid (16, groups), 256 threads: a block is 32
@@ -821,27 +826,21 @@ diff --git a/src/core/remote_expert_opt.cu b/src/core/remote_expert_opt.cu
 +}
 +// 8 unsigned 4-bit weights (nibbles of w) x 8 int8 activations (u0, u1)
 +__device__ __forceinline__ int kq_dot8_4(uint32_t w, uint32_t u0, uint32_t u1) {
-+    int t = (int) (w & 15u) * (int) (int8_t) u0;
-+    t += (int) ((w >> 4) & 15u) * (int) (int8_t) (u0 >> 8);
-+    t += (int) ((w >> 8) & 15u) * (int) (int8_t) (u0 >> 16);
-+    t += (int) ((w >> 12) & 15u) * ((int32_t) u0 >> 24);
-+    t += (int) ((w >> 16) & 15u) * (int) (int8_t) u1;
-+    t += (int) ((w >> 20) & 15u) * (int) (int8_t) (u1 >> 8);
-+    t += (int) ((w >> 24) & 15u) * (int) (int8_t) (u1 >> 16);
-+    t += (int) (w >> 28) * ((int32_t) u1 >> 24);
-+    return t;
++    // P1: two vmad byte-selector dots (one per activation word) after spreading the 8 nibbles into bytes.
++    const uint32_t lo = w & 0x0F0F0F0Fu, hi = (w >> 4) & 0x0F0F0F0Fu;
++    const uint32_t w0 = __byte_perm(lo, hi, 0x5140);   // nibbles 0..3
++    const uint32_t w1 = __byte_perm(lo, hi, 0x7362);   // nibbles 4..7
++    return STRATA_DP4A((int) w0, (int) u0, 0) + STRATA_DP4A((int) w1, (int) u1, 0);
 +}
 +// 8 unsigned 6-bit weights (low nibbles in w, high 2 bits in the low 16 bits of h) x 8 int8 activations
 +__device__ __forceinline__ int kq_dot8_6(uint32_t w, uint32_t h, uint32_t u0, uint32_t u1) {
-+    int t = (int) ((w & 15u) | ((h & 3u) << 4)) * (int) (int8_t) u0;
-+    t += (int) (((w >> 4) & 15u) | (((h >> 2) & 3u) << 4)) * (int) (int8_t) (u0 >> 8);
-+    t += (int) (((w >> 8) & 15u) | (((h >> 4) & 3u) << 4)) * (int) (int8_t) (u0 >> 16);
-+    t += (int) (((w >> 12) & 15u) | (((h >> 6) & 3u) << 4)) * ((int32_t) u0 >> 24);
-+    t += (int) (((w >> 16) & 15u) | (((h >> 8) & 3u) << 4)) * (int) (int8_t) u1;
-+    t += (int) (((w >> 20) & 15u) | (((h >> 10) & 3u) << 4)) * (int) (int8_t) (u1 >> 8);
-+    t += (int) (((w >> 24) & 15u) | (((h >> 12) & 3u) << 4)) * (int) (int8_t) (u1 >> 16);
-+    t += (int) ((w >> 28) | (((h >> 14) & 3u) << 4)) * ((int32_t) u1 >> 24);
-+    return t;
++    // P1: same two vmad dots as kq_dot8_4, with the high 2 bits of each weight OR'd into its byte first.
++    const uint32_t lo = w & 0x0F0F0F0Fu, hi = (w >> 4) & 0x0F0F0F0Fu;
++    uint32_t w0 = __byte_perm(lo, hi, 0x5140);
++    uint32_t w1 = __byte_perm(lo, hi, 0x7362);
++    w0 |= ((h & 0x00000003u) | ((h & 0x0000000Cu) << 6) | ((h & 0x00000030u) << 12) | ((h & 0x000000C0u) << 18)) << 4;
++    w1 |= (((h & 0x00000300u) >> 8) | ((h & 0x00000C00u) >> 2) | ((h & 0x00003000u) << 4) | ((h & 0x0000C000u) << 10)) << 4;
++    return STRATA_DP4A((int) w0, (int) u0, 0) + STRATA_DP4A((int) w1, (int) u1, 0);
 +}
 +
 +// gate + up for 4 rows of one warp, two at a time (the Q8 kernel's second form, patch 0008), EC entries
@@ -1108,11 +1107,8 @@ diff --git a/src/core/remote_expert_opt.cu b/src/core/remote_expert_opt.cu
 +    return L;
 +}
 +__device__ __forceinline__ int kq_dot4(uint32_t v, uint32_t u) {
-+    int t = (int) (int8_t) (v) * (int) (int8_t) (u);
-+    t += (int) (int8_t) (v >> 8) * (int) (int8_t) (u >> 8);
-+    t += (int) (int8_t) (v >> 16) * (int) (int8_t) (u >> 16);
-+    t += ((int32_t) v >> 24) * ((int32_t) u >> 24);
-+    return t;
++    // P1: the same four signed byte products through Maxwell's vmad byte selectors (dp4a.hpp).
++    return STRATA_DP4A((int) v, (int) u, 0);
 +}
 +template <int EC, int FFS>
 +__device__ __forceinline__ void k6u_gu_rows(const uint8_t* blob, int row0, int lane, int slot0, int c, const uint32_t (*xs)[KQ_H / 4],
