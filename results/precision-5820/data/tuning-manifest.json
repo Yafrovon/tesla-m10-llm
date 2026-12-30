@@ -1,0 +1,19 @@
+{
+  "repository": "ece715aef6b892a5ac56f30ee9de313e72eeaf38",
+  "builds": {
+    "tesla-m10-llm/engines/build/turing/engine": "4e1eebd1399a35bafbc536c9e11c1a673aaa1f85679b9a0743c4bc847e01815e",
+    "sweep/engine": "b4994723285f769e6892ec0b3951560c44818a18d7283211a10c54829f79fd39",
+    "experimental-v2/engine": "0f5c446ef0aed570adb45be3c7ca5a73501bad0005e7c69c017216388307603c",
+    "packed/engine": "804a2005338b10b481e9327b6aea39a6e4aece5961a6007a4472a01869e86588",
+    "experimental/engine": "57b92ba7e9d32cf010f4d27563bfd54dbeb4f257c08944aad05e2950023bcbb9",
+    "compact/tuned/engine": "8cd40d14ecc532bcffdc2cf14f751b809d169a18a17b75a504db2602ee1a72bc",
+    "compact/base/engine": "21868c93bea30b5b1f857e2d30e3e644c17124a932897c4e86e5804c733bcadf",
+    "overlap/engine": "81ae84184247e7e0aaf1f67a2dd941f98027a55c57755016129fd3b5b4b9ec87",
+    "balanced/engine": "dfc4dcdf17f9f15551209d829a73ab3a0bd4e4f5f2a7cb894e3e18a3e372ef4c",
+    "hostpack/engine": "87ee1bb8d8e4267cb2baa034a450c4e4c31d510c57b4cd326d53ee18ade8cc50",
+    "stride/engine": "2fcc7cce763675181e14e16da8a88e3eff8fb93ee942493aca6721aac0e077ce",
+    "vmad/engine": "8e627eef0040b0bca7f312d4d5ce16a0401cf4ecb626ae03162162ff33b008b1",
+    "fanout/engine": "3011894eb5562ae026d0febcf8fa175d84d1260bdce67fb3e554f14622e78908",
+    "replicate/engine": "09f344ae58329397324580d2293d6ba4f02fd4e8e7833ebb05024de056b2a872"
+  }
+}

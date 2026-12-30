@@ -1,0 +1,18 @@
+--- a/src/prefill/prefill.cpp
++++ b/src/prefill/prefill.cpp
+@@ -702,6 +702,15 @@
+     return v;
+ }
+ inline double cpu_share_env() {   // -1: measured
++    // Only the single-stream harness changes this, between completed prompts.
++    if (const char* path=std::getenv("LAB_PF_SHARE_FILE")) {
++        if (auto* fp=std::fopen(path,"r")) {
++            int pct=0;
++            const int ok=std::fscanf(fp,"%d",&pct);
++            std::fclose(fp);
++            if (ok==1 && pct>=10 && pct<=100) return double(pct)/100.0;
++        }
++    }
+     const double v = cpu_share_explicit();
+     return v == -2.0 ? (g_share_default ? (g_share_fixed >= 0.0 ? g_share_fixed : -1.0) : 0.0) : v;
+ }

@@ -1,0 +1,102 @@
+--- a/src/core/remote_experts.cpp
++++ b/src/core/remote_experts.cpp
+@@ -937,6 +937,9 @@
+     return true;
+ }
+
++// Each group starts and ends on the caller thread, inside copy_lock21.
++static thread_local bool stitch = false;
++static thread_local const uint8_t* down_views[4] = {};
+ bool RemoteExperts::un_finish(const int32_t*, uint8_t* const* dst, int n, std::string& err) {
+     if (un_n_ != n) { err = "helper weight source: nothing queued"; return false; }
+     DeviceScope scope(device_);
+@@ -945,6 +948,11 @@
+     const int ns = q8s_slice_ >= 0 ? q8s_slices() : 1, ffs = 512 / ns, sl = q8s_slice_ >= 0 ? q8s_slice_ : 0;
+     const size_t piece = (size_t) (ffs / 32) * 34, down_b = (size_t) 2048 * piece, at = (size_t) sl * piece;
+     const auto L = strata::kernels::native_expert_layout(8, 8, 2048, 512);
++    if(stitch && ns==4 && sl>=0 && sl<4) {
++        down_views[sl]=h_un_down_;
++        un_n_=0;
++        return true;
++    }
+     for (int i = 0; i < n; ++i) {   // this slice's blocks of every down row, to their place in the row (544 bytes a row)
+         const uint8_t* src = h_un_down_ + (size_t) i * down_b;
+         uint8_t* d = dst[i] + L.down_off + at;
+@@ -961,6 +969,77 @@
+                         std::string& err) {
+     std::fill(got, got + n, 0);
+     if(helpers.size()==8 && q8s_slices()==4) {
++        int mode=0;
++        if(const char* file=std::getenv("LAB_COPY_FILE")) {
++            if(auto* f=std::fopen(file,"r")){
++                if(std::fscanf(f,"%d",&mode)!=1) mode=0;
++                std::fclose(f);
++            }
++        }
++        if(mode==1 || mode==2) {
++            struct Board {
++                std::vector<int32_t> layers,experts;
++                std::vector<uint8_t*> dest;
++                std::vector<size_t> pos;
++                int queued=0;
++                size_t at=0;
++                int batch=0;
++            } g[2];
++            for(size_t i=0;i<n;i++){
++                if(!dst[i])continue;
++                const bool first=helpers[0]->holds(layers[i],experts[i]);
++                const bool second=helpers[4]->holds(layers[i],experts[i]);
++                if(!first && !second)continue;
++                auto& b=g[first?0:1];
++                b.layers.push_back(layers[i]);b.experts.push_back(experts[i]);b.dest.push_back(dst[i]);b.pos.push_back(i);
++            }
++            static int prev=-1;
++            if(prev!=mode){
++                std::fprintf(stderr,"LAB: dual board weight source mode %d, first batch %zu + %zu experts\n",mode,g[0].pos.size(),g[1].pos.size());
++                prev=mode;
++            }
++            bool ok=true;
++            while(g[0].at<g[0].pos.size() || g[1].at<g[1].pos.size()) {
++                // Queue every available group before blocking on either group's read stream.
++                for(int j=0;j<2;j++){
++                    auto& b=g[j]; b.queued=0;
++                    b.batch=int(std::min<size_t>(RemoteExperts::kUn,b.pos.size()-b.at));
++                    if(!b.batch || !ok)continue;
++                    for(int k=0;k<4;k++){
++                        if(!helpers[j*4+k]->un_queue(b.layers.data()+b.at,b.experts.data()+b.at,
++                           b.dest.data()+b.at,b.batch,err)){ok=false;break;}
++                        ++b.queued;
++                    }
++                }
++                for(int j=0;j<2;j++){
++                    auto& b=g[j];if(!b.queued)continue;
++                    for(auto& v:down_views)v=nullptr;
++                    stitch=(mode==2);
++                    for(int k=0;k<b.queued;k++){
++                        if(!helpers[j*4+k]->un_finish(b.layers.data()+b.at,b.dest.data()+b.at,b.batch,err))ok=false;
++                    }
++                    stitch=false;
++                    if(!ok)continue;
++                    if(mode==2){
++                        for(const auto* v:down_views)if(!v){ok=false;err="missing slice for weight row";}
++                        if(!ok)continue;
++                        const auto L = strata::kernels::native_expert_layout(8, 8, 2048, 512);
++                        for(int z=0;z<b.batch;z++){
++                            uint8_t* target=b.dest[b.at+z]+L.down_off;
++                            for(int row=0;row<2048;row++){
++                                size_t src=(size_t(z)*2048+row)*136;
++                                for(int k=0;k<4;k++)
++                                    std::memcpy(target+row*544+k*136,down_views[k]+src,136);
++                            }
++                        }
++                    }
++                    for(int k=0;k<b.batch;k++)got[b.pos[b.at+k]]=1;
++                    b.at+=b.batch;
++                }
++                if(!ok)return;
++            }
++            return;
++        }
+         for(int start21: {0,4}){
+             std::vector<RemoteExperts*> group(helpers.begin()+start21,helpers.begin()+start21+4);
+             std::vector<uint8_t> mask(n);

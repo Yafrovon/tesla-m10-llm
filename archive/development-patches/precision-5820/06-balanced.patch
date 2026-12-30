@@ -1,0 +1,86 @@
+--- a/src/prefill/prefill.cpp
++++ b/src/prefill/prefill.cpp
+@@ -1,3 +1,5 @@
++#include <cstdint>
++extern "C" int lab_helper_board(int64_t,int32_t);
+ // src/prefill/prefill.cpp - see include/strata/prefill/prefill.hpp.
+ #include "strata/kernels/fused_gr.hpp"
+ #include "strata/prefill/prefill.hpp"
+@@ -6332,6 +6334,17 @@
+                             // The CPU thread touches no ExpertSource (its blob() counts reads without a lock, and its
+                             // calls race with this thread's own blob_stable()/pinned() ones): the pointers are taken
+                             // here, and an expert without a stable blob stays on the GPU.
++
++                            int board_limit=0,used_rows[2]={0,0};
++                            if(T>=256) {
++                                if(const char* path=std::getenv("LAB_CAP_FILE")){
++                                    if(auto* fp=std::fopen(path,"r")){
++                                        if(std::fscanf(fp,"%d",&board_limit)!=1)board_limit=0;
++                                        std::fclose(fp);
++                                    }
++                                }
++                                if(board_limit>0)board_limit=std::max(64,int(board_limit*T/4096));
++                            }
+                             for (size_t i = 0; i < cand.size() && n_cpu < (int64_t) take; ++i) {
+                                 const int32_t e = cand[i].second;
+                                 if (rows_cpu + cand[i].first > kShareRowsMax) break;   // (only a wide group, STRATA_PREFILL_CPU_SHARE_NT, gets near it)
+@@ -6342,6 +6355,11 @@
+                                 if (on_cpu.empty()) {
+                                     on_cpu.assign((size_t) m.g->n_expert, 0);
+                                     cpu_blob.assign((size_t) m.g->n_expert, nullptr);
++                                }
++                                if(board_limit>0){
++                                    const int board=lab_helper_board(l,e);
++                                    if(board<0 || used_rows[board]+cand[i].first>board_limit)continue;
++                                    used_rows[board]+=cand[i].first;
+                                 }
+                                 on_cpu[(size_t) e] = 1;
+                                 cpu_blob[(size_t) e] = b;
+--- a/src/core/remote_experts.cpp
++++ b/src/core/remote_experts.cpp
+@@ -651,6 +651,12 @@
+     return check(cudaMemcpyAsync(out_host, d_pf_out_, (size_t) n_entries * H * sizeof(float), cudaMemcpyDeviceToHost, s), "prefill share rows copy", err, device_);
+ }
+
++extern "C" int lab_helper_board(int64_t l,int32_t e) {
++    if(q8s_helpers.size()!=8 || q8s_slices()!=4) return -1;
++    if(q8s_helpers[0]->holds(l,e))return 0;
++    if(q8s_helpers[4]->holds(l,e))return 1;
++    return -1;
++}
+ bool RemoteExperts::pf_wait(std::string& err) {
+     DeviceScope scope(device_);
+     if (!scope.ok) { err = scope.error(device_); return false; }
+@@ -975,6 +981,32 @@
+                 if(std::fscanf(f,"%d",&mode)!=1) mode=0;
+                 std::fclose(f);
+             }
++        }
++        if(mode==3) {
++            std::vector<RemoteExperts*> a(helpers.begin(),helpers.begin()+4);
++            std::vector<RemoteExperts*> b(helpers.begin()+4,helpers.end());
++            std::vector<uint8_t*> dst_b(n,nullptr);
++            size_t nb=0,na=0;
++            for(size_t i=0;i<n;i++) {
++                if(!dst[i])continue;
++                if(a.front()->holds(layers[i],experts[i])) ++na;
++                else if(b.front()->holds(layers[i],experts[i])) {dst_b[i]=dst[i]; ++nb;}
++            }
++            std::string err_b;
++            std::vector<uint8_t> mask(n,0);
++            if(na && nb) {
++                auto second=std::async(std::launch::async,[&] {
++                    cpu_set_t cp; CPU_ZERO(&cp); CPU_SET(7,&cp);
++                    sched_setaffinity(0,sizeof(cp),&cp);
++                    planar_source_copy(b,layers,experts,dst_b.data(),n,mask.data(),err_b);
++                });
++                planar_source_copy(a,layers,experts,dst,n,got,err);
++                second.get();
++            } else if(na)planar_source_copy(a,layers,experts,dst,n,got,err);
++            else if(nb)planar_source_copy(b,layers,experts,dst_b.data(),n,mask.data(),err_b);
++            if(!err_b.empty())err=err_b;
++            for(size_t i=0;i<n;++i)got[i]|=mask[i];
++            return;
+         }
+         if(mode==1 || mode==2) {
+             struct Board {

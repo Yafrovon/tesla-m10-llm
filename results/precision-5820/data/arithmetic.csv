@@ -1,0 +1,10 @@
+gpu_index,gpu_model,cuda_target,inputs_per_function,functions,mismatches
+0,Tesla M10,sm_50,1048576,4,0
+1,Tesla M10,sm_50,1048576,4,0
+2,Tesla M10,sm_50,1048576,4,0
+3,Tesla M10,sm_50,1048576,4,0
+4,Tesla M10,sm_50,1048576,4,0
+5,Tesla M10,sm_50,1048576,4,0
+6,Tesla M10,sm_50,1048576,4,0
+7,Tesla M10,sm_50,1048576,4,0
+8,Quadro RTX 4000,sm_75,1048576,4,0

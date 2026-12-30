@@ -1,0 +1,105 @@
+--- a/src/core/remote_experts.cpp
++++ b/src/core/remote_experts.cpp
+@@ -688,6 +688,30 @@
+         }
+         return true;
+     }
++    // The async workers inherit the host's single-core affinity. For this Dell give each
++    // four-die group three physical cores, only inside the prefill work item.
++    struct PfAffinity {
++        cpu_set_t old;
++        bool changed = false;
++        void pin(int cpu) {
++            cpu_set_t mask;
++            CPU_ZERO(&mask);
++            CPU_SET(cpu,&mask);
++            if (sched_getaffinity(0,sizeof(old),&old)==0)
++                changed = sched_setaffinity(0,sizeof(mask),&mask)==0;
++        }
++        ~PfAffinity(){ if(changed) sched_setaffinity(0,sizeof(old),&old); }
++    } pin;
++    const int group = offset21 == 4 ? 1 : 0;
++    if (T>=128) pin.pin(group);
++    int tile = 4096;
++    if (const char* path = std::getenv("LAB_PF_TILE_FILE"); path && T >= 256) {
++        if (auto* fp=std::fopen(path,"r")) {
++            int width=0;
++            if (std::fscanf(fp,"%d",&width)==1 && (width==16 || width==32 || width==64)) tile=width;
++            std::fclose(fp);
++        }
++    }
+     const int nh = q8s_slices();
+     if (nh == 0 || nh != q8s_slices() || n <= 0) { err = "prefill helper share: no sliced helpers"; return false; }
+     struct Scratch {float* x=nullptr;std::vector<float*> out;std::mutex mu;};
+@@ -730,13 +754,13 @@
+         int ne = 0;
+         while (j1 < n && (int) experts.size() < RemoteExperts::kPfGroups && ne < RemoteExperts::kPfEnt) {
+             const int left = jobs[j1].nt - carry_r0;
+-            const int nr = std::min(left, RemoteExperts::kPfEnt - ne);
++            const int nr = std::min({tile, left, RemoteExperts::kPfEnt - ne});
+             experts.push_back(jobs[j1].expert);
+             start.push_back(ne);
+             for (int r = 0; r < nr; ++r) tok.push_back(ci[(size_t) jobs[j1].toks[carry_r0 + r]]);
+             parts.push_back({j1, carry_r0, nr});
+             ne += nr;
+-            if (nr == left) { ++j1; carry_r0 = 0; } else { carry_r0 += nr; break; }
++            if (nr == left) { ++j1; carry_r0 = 0; } else { carry_r0 += nr; }
+         }
+         start.push_back(ne);
+         for (int d = 0; d < nh; ++d)
+@@ -747,25 +771,38 @@
+         pp_mark(2);
+         if (pf_prof) ++pp_batches;
+         // add the helpers' partial rows into the jobs' rows (a few threads: this is tens of MB per batch)
+-        const int nthr = 8;
+-        std::vector<std::future<void>> fs;
+-        for (int th = 0; th < nthr; ++th)
+-            fs.push_back(std::async(std::launch::async, [&, th] {
+-                int i = 0;
+-                for (const Part& p : parts)
+-                    for (int r = 0; r < p.nr; ++r, ++i) {
+-                        if (i % nthr != th) continue;
+-                        float* o = jobs[p.job].out + (size_t) (p.r0 + r) * H;
+-                        const float* a = h_out[0] + (size_t) i * H;
+-                        if (nh == 4) {
+-                            const float* b = h_out[1] + (size_t) i * H; const float* c = h_out[2] + (size_t) i * H; const float* e = h_out[3] + (size_t) i * H;
+-                            for (int64_t k = 0; k < H; ++k) o[k] = (a[k] + b[k]) + (c[k] + e[k]);
+-                        } else {
+-                            for (int64_t k = 0; k < H; ++k) o[k] = a[k];
+-                            for (int d = 1; d < nh; ++d) { const float* b = h_out[(size_t) d] + (size_t) i * H; for (int64_t k = 0; k < H; ++k) o[k] += b[k]; }
++        // Reduce contiguous ranges instead of launching 8 threads per board that all walk every row.
++        const int workers = ne >= 512 ? 3 : 1;
++        auto reduce_rows = [&](int worker) {
++            PfAffinity reduce_pin;
++            if (worker > 0) reduce_pin.pin(group+2*worker);
++            const int lo = ne*worker/workers, hi = ne*(worker+1)/workers;
++            int first_row = 0;
++            for (const Part& part : parts) {
++                const int end = first_row+part.nr;
++                for (int i=std::max(lo,first_row); i<std::min(hi,end); ++i) {
++                    float* o=jobs[part.job].out+size_t(part.r0+i-first_row)*H;
++                    const float* a=h_out[0]+size_t(i)*H;
++                    if (nh==4) {
++                        const float* b=h_out[1]+size_t(i)*H;
++                        const float* c=h_out[2]+size_t(i)*H;
++                        const float* d=h_out[3]+size_t(i)*H;
++                        for(int64_t k=0;k<H;++k) o[k]=(a[k]+b[k])+(c[k]+d[k]);
++                    } else {
++                        std::memcpy(o,a,H*sizeof(float));
++                        for(int d=1;d<nh;++d) {
++                            const float* b=h_out[d]+size_t(i)*H;
++                            for(int64_t k=0;k<H;++k) o[k]+=b[k];
+                         }
+                     }
+-            }));
++                }
++                first_row=end;
++                if(first_row>=hi) break;
++            }
++        };
++        std::vector<std::future<void>> fs;
++        for(int th=1;th<workers;++th) fs.push_back(std::async(std::launch::async,reduce_rows,th));
++        reduce_rows(0);
+         for (auto& f : fs) f.get();
+         pp_mark(3);
+         first = false;

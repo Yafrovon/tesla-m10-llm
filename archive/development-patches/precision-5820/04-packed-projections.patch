@@ -1,0 +1,27 @@
+--- a/src/core/native_dense.cpp
++++ b/src/core/native_dense.cpp
+@@ -460,7 +460,14 @@
+                 }
+                 if (bf16_as_q8_0(tensor, ref)) {   // #4741: a BF16 projection of the pack, served as Q8_0
+                     const uint64_t n = (uint64_t) ref.ne0 * (uint64_t) ref.ne1;
+-                    const std::vector<uint8_t> q8 = q8_0_of_bf16((const uint16_t*) gguf.tensor_data(tensor), n);
++                    std::vector<uint8_t> q8 = q8_0_of_bf16((const uint16_t*) gguf.tensor_data(tensor), n);
++                    const bool pack_bf16_q8 = strata::kernels::native_q8_0_inplace_enabled() &&
++                        strata::kernels::native_q8_0_inplace_eligible((int)ref.ne0, (int)ref.ne1);
++                    if (pack_bf16_q8) {
++                        std::vector<uint8_t> host(q8.size());
++                        strata::kernels::native_q8_0_pack_host(q8.data(), host.data(), (int)ref.ne0, (int)ref.ne1);
++                        q8.swap(host);
++                    }
+                     void* allocation = nullptr;
+                     auto status = cudaMalloc(&allocation, q8.size());
+                     DevicePtr data(allocation);
+@@ -473,7 +480,7 @@
+                     allocated += alloc_bytes(q8.size());
+                     std::fprintf(stderr, "native dense: %s is BF16 in the file: served as Q8_0 like its siblings (#4741)\n",
+                                  tensor.name.c_str());
+-                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), std::move(data), DevicePtr()});
++                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), std::move(data), DevicePtr(), pack_bf16_q8});
+                     continue;
+                 }
+                 if (!strata::kernels::native_mmvq_supported(tensor.type)) continue;

@@ -1,0 +1,29 @@
+--- a/src/core/native_dense.cpp
++++ b/src/core/native_dense.cpp
+@@ -225,7 +225,13 @@
+         for (const auto& path : shards) {
+             strata::GgufFile gguf(path);
+             for (const auto& tensor : gguf.tensors())
+-                if (eligible(tensor, include_ple_key) && strata::kernels::native_mmvq_supported(tensor.type) &&
++                // BF16 Qwen4 projections already served by the loader's #4741 native Q8_0 path.
++                // Keep the table entry and dimensions. Don't allocate a second copy of its data.
++                if (eligible(tensor, include_ple_key) &&
++                    (strata::kernels::native_mmvq_supported(tensor.type) ||
++                     (std::getenv("LAB_QWEN4_COMPACT") && tensor.type == 30 &&
++                      tensor.name != "blk.1.ple_key.weight" && tensor.shape.size() == 2 &&
++                      tensor.shape[0] > 0 && tensor.shape[0] % 32 == 0 && tensor.shape[1] > 0)) &&
+                     tensor.shape.size() == 2)
+                     out.insert(tensor.name);
+         }
+@@ -447,6 +453,11 @@
+                 }
+                 auto& ref = found->second;
+                 if (ref.native_data) { err = "native dense: override already attached"; return false; }
++                if (std::getenv("LAB_QWEN4_COMPACT") && tensor.type == 30 &&
++                    !ref.resident && !bf16_as_q8_0(tensor,ref)) {
++                    err = "BF16 pack cannot use the Q8_0 path for " + tensor.name;
++                    return false;
++                }
+                 if (bf16_as_q8_0(tensor, ref)) {   // #4741: a BF16 projection of the pack, served as Q8_0
+                     const uint64_t n = (uint64_t) ref.ne0 * (uint64_t) ref.ne1;
+                     const std::vector<uint8_t> q8 = q8_0_of_bf16((const uint16_t*) gguf.tensor_data(tensor), n);

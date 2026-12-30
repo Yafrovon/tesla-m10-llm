@@ -1,0 +1,7 @@
+session,build,chunk_tokens,slot_request,context_limit,reason,vram_seal,helper_dies,guard_reading
+screen-20261230-092702,Original,512,256,16384,Native output head rejected BF16,False,0,
+screen-20261230-093026,Original,512,128,16384,First Q8 head lacked model metadata,False,0,
+screen-20261230-093607,Original,512,128,16384,Loopback port still in use,False,0,
+screen-20261230-095451,Original,4096,auto,16384,Automatic cache assigned zero slots,False,0,
+long-20261230-104314,overlap,4096,32,132096,"Reused 32,763 input tokens on the second request. Only the first control is valid.",True,8,
+long-20261230-105937,balanced,4096,32,132096,RuntimeError: less than 99.9% of PLE pages loaded,True,8,

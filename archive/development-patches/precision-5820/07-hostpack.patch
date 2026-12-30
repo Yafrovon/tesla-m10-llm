@@ -1,0 +1,71 @@
+--- a/src/core/remote_experts.cpp
++++ b/src/core/remote_experts.cpp
+@@ -741,11 +741,68 @@
+     auto pp_mark = [&](int k) { if (!pf_prof) return; const auto now = std::chrono::steady_clock::now(); pp_ms[k] += std::chrono::duration<double, std::milli>(now - pp_t).count(); pp_t = now; };
+     std::vector<int32_t> ci((size_t) T, -1);
+     int n_need = 0;
++
++    int pack_method=0;
++    if(T>=256){
++        if(const char* path=std::getenv("LAB_HOST_FILE")){
++            if(auto* fp=std::fopen(path,"r")){
++                if(std::fscanf(fp,"%d",&pack_method)!=1) pack_method=0;
++                std::fclose(fp);
++            }
++        }
++    }
++    if(pack_method<1 || pack_method>5){
+     for (int j = 0; j < n; ++j)
+         for (int r = 0; r < jobs[j].nt; ++r) {
+             const int32_t t = jobs[j].toks[r];
+             if (ci[(size_t) t] < 0) { ci[(size_t) t] = n_need; std::memcpy(h_x + (size_t) n_need * H, x + (size_t) t * H, (size_t) H * sizeof(float)); ++n_need; }
+         }
++
++    }else{
++        // Retain the exact float rows and remap each requested token in ci.
++        const bool ordered=pack_method!=2, streaming=pack_method>=4;
++        const int workers=(pack_method==2 || pack_method==3 || pack_method==5)?3:1;
++        std::vector<int32_t> ids;
++        ids.reserve(size_t(T));
++        for(int j=0;j<n;++j)for(int r=0;r<jobs[j].nt;++r){
++            const int32_t t=jobs[j].toks[r];
++            if(t<0 || t>=T){err="invalid input row";return false;}
++            if(ci[t]>=0)continue;
++            if(ordered)ci[t]=0;
++            else{ci[t]=int(ids.size());ids.push_back(t);}
++        }
++        if(ordered)for(int t=0;t<T;++t)if(ci[t]>=0){
++            ci[t]=int(ids.size());ids.push_back(t);
++        }
++        n_need=int(ids.size());
++        if(n_need>RemoteExperts::kPfTok){err="helper input capacity";return false;}
++        auto place=[&](int w){
++            PfAffinity write_pin;
++            if(w>0)write_pin.pin(group+2*w);
++            const int stop=n_need*(w+1)/workers;
++            for(int i=n_need*w/workers;i<stop;){
++                float* to=h_x+size_t(i)*H;
++                const float* from=x+size_t(ids[i])*H;
++                int next=i+1;
++                if(ordered)while(next<stop && ids[next]==ids[next-1]+1)++next;
++                const size_t count=size_t(next-i)*H;
++                if(streaming && (reinterpret_cast<uintptr_t>(to)&31)==0 && count%8==0){
++                    for(size_t k=0;k<count;k+=8)_mm256_stream_ps(to+k,_mm256_loadu_ps(from+k));
++                }else std::memcpy(to,from,count*sizeof(float));
++                i=next;
++            }
++            if(streaming)_mm_sfence();
++        };
++        std::vector<std::future<void>> queue;
++        for(int w=1;w<workers;++w)queue.push_back(std::async(std::launch::async,place,w));
++        place(0);
++        for(auto& f:queue)f.get();
++        static thread_local bool first_pack=true;
++        if(group==0 && first_pack){
++            std::fprintf(stderr,"LAB: host pack %d %d float rows %d workers\n",pack_method,n_need,workers);
++            first_pack=false;
++        }
++    }
+     pp_mark(0);
+     if (pf_prof) { ++pp_calls; pp_tok += n_need; pp_groups += n; for (int j = 0; j < n; ++j) pp_entries += jobs[j].nt; }
+     std::vector<int32_t> experts, start, tok;

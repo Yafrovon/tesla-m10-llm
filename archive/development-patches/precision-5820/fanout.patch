@@ -1,0 +1,230 @@
+--- a/src/prefill/prefill.cpp
++++ b/src/prefill/prefill.cpp
+@@ -1,3 +1,4 @@
++extern "C" int lab_wire_mode(long);
+ #include <cstdint>
+ extern "C" int lab_helper_board(int64_t,int32_t);
+ // src/prefill/prefill.cpp - see include/strata/prefill/prefill.hpp.
+@@ -1648,6 +1649,7 @@
+     // set_cpu_pool: a small chunk's CPU experts. The layer's MoE input (T x N, from `mixed`), the rows the pool writes
+     // (Dm's tail, in Dm's row order), ones for row_sd (the CPU's rows carry s_down already), all pinned; and the
+     // pool's per-token activations and jobs.
++    void* lab_rows=nullptr;
+     float *cpu_x = nullptr, *cpu_rows = nullptr, *cpu_ones = nullptr;
+     size_t cpu_x_n = 0, cpu_rows_n = 0, cpu_ones_n = 0;
+     cudaStream_t cpu_x_stream = nullptr;
+@@ -1915,6 +1917,7 @@
+     impl_->up_ring.release();
+     if (impl_->cpu_x_stream) { (void) cudaStreamSynchronize(impl_->cpu_x_stream); (void) cudaStreamDestroy(impl_->cpu_x_stream); }
+     if (impl_->cpu_x_ready) (void) cudaEventDestroy(impl_->cpu_x_ready);
++    if(impl_->lab_rows) (void)cudaFree(impl_->lab_rows);
+     if (impl_->cpu_x_done) (void) cudaEventDestroy(impl_->cpu_x_done);
+     for (float* p : {impl_->cpu_x, impl_->cpu_rows, impl_->cpu_ones})
+         if (p) cudaFreeHost(p);
+@@ -2728,7 +2731,7 @@
+                 (void) cudaGetLastError();
+             }
+         };
+-        pin(m.cpu_x, m.cpu_x_n, ts * N);
++        pin(m.cpu_x, m.cpu_x_n, 2 * ts * N);
+         pin(m.cpu_rows, m.cpu_rows_n, rows * N);
+         const bool ones_new = m.cpu_ones == nullptr;
+         pin(m.cpu_ones, m.cpu_ones_n, rows);
+@@ -2752,7 +2755,7 @@
+                 (void) cudaGetLastError();
+             }
+         };
+-        pin(m.cpu_x, m.cpu_x_n, ts * N);
++        pin(m.cpu_x, m.cpu_x_n, 2 * ts * N);
+         pin(m.cpu_rows, m.cpu_rows_n, rows * N);
+         const bool ones_new = m.cpu_ones == nullptr || m.cpu_ones_n < rows;
+         pin(m.cpu_ones, m.cpu_ones_n, rows);
+@@ -6195,28 +6198,42 @@
+                         }
+                         if (cpu_maybe && cpu_arm) {
+                             const size_t want = (size_t) T * N;
+-                            if (m.cpu_x_n < want) {
++                            auto send_rows=[&](cudaStream_t xs){
++                                int wire=lab_wire_mode(T);
++                                if(wire!=2 && cudaMemcpyAsync(m.cpu_x,m.mixed,want*sizeof(float),cudaMemcpyDeviceToHost,xs)!=cudaSuccess)
++                                    throw std::runtime_error("failed to transfer float input");
++                                if(wire==2 || wire==3){
++                                    if(T>4096 || N!=2048)throw std::runtime_error("lab dimensions");
++                                    size_t bytes=(want/32)*36;
++                                    if(!m.lab_rows && cudaMalloc(&m.lab_rows,4096ULL*(2048/32)*36)!=cudaSuccess)
++                                        throw std::runtime_error("lab staging allocation");
++                                    strata::kernels::quantize_q8_1_rows(m.mixed,T,N,m.lab_rows,xs);
++                                    if(cudaMemcpyAsync(m.cpu_x+(wire==3?want:0),m.lab_rows,bytes,cudaMemcpyDeviceToHost,xs)!=cudaSuccess)
++                                        throw std::runtime_error("failed to transfer packed input");
++                                }
++                            };
++                            if (m.cpu_x_n < want * 2) {
+                                 cpu_cold = true;
+                                 if (m.cpu_x) cudaFreeHost(m.cpu_x);
+                                 m.cpu_x = nullptr;
+                                 m.cpu_x_n = 0;
+-                                if (cudaHostAlloc((void**) &m.cpu_x, want * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
++                                if (cudaHostAlloc((void**) &m.cpu_x, 2 * want * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+                                     (void) cudaGetLastError();
+                                     m.cpu_x = nullptr;
+                                     cpu_share_off("the activation buffer");
+                                 } else {
+-                                    m.cpu_x_n = want;
++                                    m.cpu_x_n = 2 * want;
+                                 }
+                             }
+                             if (cpu_maybe) {
+                                 if (m.cpu_x_stream != nullptr && m.cpu_x_ready != nullptr && m.cpu_x_done != nullptr) {
+                                     cudaEventRecord(m.cpu_x_ready, m.cs);
+                                     cudaStreamWaitEvent(m.cpu_x_stream, m.cpu_x_ready, 0);
+-                                    cudaMemcpyAsync(m.cpu_x, m.mixed, want * sizeof(float), cudaMemcpyDeviceToHost, m.cpu_x_stream);
++                                    send_rows(m.cpu_x_stream);
+                                     cudaEventRecord(m.cpu_x_done, m.cpu_x_stream);
+                                     cpu_x_async = true;
+                                 } else {
+-                                    cudaMemcpyAsync(m.cpu_x, m.mixed, want * sizeof(float), cudaMemcpyDeviceToHost, m.cs);
++                                    send_rows(m.cs);
+                                 }
+                             }
+                         }
+@@ -6331,6 +6348,11 @@
+                             const double share = cpu_share_env() >= 0.0 ? cpu_share_env() : cpu_arm ? m.cpu_share_now : 0.0;
+                             const size_t take = T<256 ? cand.size() : std::min(cand.size(), (size_t) std::llround(share * (double) nstream));
+                             n_stream = nstream;
++                            if(lab_wire_mode(T)==3){
++                                std::string s="LABROUTE "+std::to_string(l)+" "+std::to_string(T)+" "+std::to_string(take);
++                                for(auto& c:cand)s+=" "+std::to_string(c.second)+","+std::to_string(c.first)+","+std::to_string(lab_helper_board(l,c.second));
++                                std::fprintf(stderr,"%s\n",s.c_str());
++                            }
+                             // The CPU thread touches no ExpertSource (its blob() counts reads without a lock, and its
+                             // calls race with this thread's own blob_stable()/pinned() ones): the pointers are taken
+                             // here, and an expert without a stable blob stays on the GPU.
+@@ -6576,8 +6598,13 @@
+                                         }
+                                 if (cpu_x_async) {
+                                     if (m.device >= 0) cudaSetDevice(m.device);
+-                                    cudaEventSynchronize(m.cpu_x_done);
++                                    if(cudaEventSynchronize(m.cpu_x_done)!=cudaSuccess)throw std::runtime_error("lab input sync");
+                                 }
++                                const int lab_mode=lab_wire_mode(T);
++                                if(lab_mode==1 || lab_mode==2){
++                                    if(q2 || !strata::core::g_pf_helper_share.run || strata::core::g_pf_helper_share.frac!=1.0)
++                                        throw std::runtime_error("unexpected CPU work on packed path");
++                                } else {
+                                 const int n_need = (int) need_toks.size();
+                                 if (n_need >= 64 && cpu_pool_->workers() > 1) {
+                                     constexpr int kTokChunk = 32;
+@@ -6615,6 +6642,7 @@
+                                             strata::kernels::cpu::native_quant_act(cf, m.cpu_x + (size_t) t * N,
+                                                                                    m.cpu_nact.data() + (size_t) t * AB);
+                                     }
++                                }
+                                 }
+                                 // HomeAI patch 0012: the helper GPUs take the widest experts of the share until they hold `frac` of its rows
+                                 std::vector<strata::core::PfHelperJob> hjobs;
+--- a/src/core/remote_experts.cpp
++++ b/src/core/remote_experts.cpp
+@@ -1,3 +1,7 @@
++#include <stdexcept>
++#include <atomic>
++static std::atomic<bool> log_window{false};
++extern "C" int lab_helper_board(int64_t,int32_t);
+ #include "strata/core/expert_source.hpp"
+ extern bool s21_lock;
+ #include "strata/core/remote_experts.hpp"
+@@ -432,6 +436,16 @@
+         (size_t) layer >= layers_present_.size() || device_ < 0) {
+         err = "CUDA" + std::to_string(device_) + " experts: invalid layer, routing width or window size";
+         return false;
++    }
++    if(device_==1 && log_window.load(std::memory_order_relaxed)){
++        std::string stamp="LABDECODE "+std::to_string(layer)+" "+std::to_string(n_tok);
++        for(int64_t i=0;i<n;++i) {
++            const auto e=ids[i];
++            if(e<0 || e>=n_expert_)continue;
++            const int b=lab_helper_board(layer,e);
++            if(b>=0)stamp+=" "+std::to_string(e)+","+std::to_string(b);
++        }
++        std::fprintf(stderr,"%s\n",stamp.c_str());
+     }
+     std::fill(owned_.begin(), owned_.begin() + n, 0);
+     group_id_.clear(); ptr_.clear(); start_.clear(); dst_.clear(); tok_.clear(); original_row_.clear();
+@@ -610,6 +624,22 @@
+ }
+
+ // ---- HomeAI patch 0012: prompt reading on the helpers -------------------------------------------------------------------------------
++// 0 legacy, 1 GPU helpers only, 2 prequantized, 3 exact dual calculation and trace.
++extern "C" int lab_wire_mode(int64_t t){
++    if(t<256)return 0;
++    const char* path=std::getenv("LAB_WIRE_FILE");
++    if(!path)return 0;
++    int val=-1;
++    if(auto* f=std::fopen(path,"r")){
++        if(std::fscanf(f,"%d",&val)!=1)val=-1;
++        std::fclose(f);
++    }
++    if(val<0||val>3)throw std::runtime_error("lab wire flag unavailable");
++    log_window.store(val==3,std::memory_order_relaxed);
++    return val;
++}
++static thread_local int wire_request=0;
++static thread_local const uint8_t* verify_target=nullptr;
+ bool RemoteExperts::pf_batch(int64_t layer, const float* x_host, int n_tok, bool upload_x, const int32_t* experts, const int32_t* start, int n_groups,
+                              const int32_t* tok, int n_entries, float* out_host, std::string& err) {
+     if (q8s_slice_ < 0 || n_groups <= 0 || n_groups > kPfGroups || n_entries <= 0 || n_entries > kPfEnt || n_tok > kPfTok) {
+@@ -642,9 +672,23 @@
+     for (int i = 0; i < n_entries; ++i) { hm->dst[i] = i; hm->tok[i] = tok[i]; }
+     const cudaStream_t s = stream_;
+     auto* dm = (Meta*) d_pf_meta_;
+-    if (upload_x) {
++    if(upload_x && wire_request==2) {
++        size_t bytes=size_t(n_tok)*(H/32)*36;
++        if (!check(cudaMemcpyAsync(d_pf_q8_,x_host,bytes,cudaMemcpyHostToDevice,s),"packed helper rows",err,device_))return false;
++    } else if (upload_x) {
+         if (!check(cudaMemcpyAsync(d_pf_x_, x_host, (size_t) n_tok * H * sizeof(float), cudaMemcpyHostToDevice, s), "prefill share input copy", err, device_)) return false;
+         strata::kernels::quantize_q8_1_rows(d_pf_x_, n_tok, H, d_pf_q8_, s);
++        if(wire_request==3){
++            size_t bytes=size_t(n_tok)*(H/32)*36;
++            std::vector<uint8_t> tmp(bytes);
++            if (!check(cudaMemcpyAsync(tmp.data(),d_pf_q8_,bytes,cudaMemcpyDeviceToHost,s),"check helper Q8",err,device_)
++                || !check(cudaStreamSynchronize(s),"verify Q8 rows",err,device_))return false;
++            if(!verify_target || std::memcmp(tmp.data(),verify_target,bytes)) {
++                std::fprintf(stderr,"LAB: packed row mismatch D%d L%lld\n",device_,(long long)layer);
++                err="LAB incompatible Q8 rows";return false;
++            }
++            std::fprintf(stderr,"LAB: exact Q8 D%d L%lld bytes %zu\n",device_,(long long)layer,bytes);
++        }
+     }
+     if (!check(cudaMemcpyAsync(d_pf_meta_, h_pf_meta_, sizeof(Meta), cudaMemcpyHostToDevice, s), "prefill share metadata copy", err, device_)) return false;
+     pl_grouped(dm->ptr, dm->start, &dm->count, dm->dst, dm->tok, n_groups, d_pf_q8_, d_pf_hq_, d_pf_out_, s, ffs);
+@@ -751,11 +795,29 @@
+             }
+         }
+     }
++    wire_request=lab_wire_mode(T);
++    if(wire_request && (H!=2048 || pack_method!=0)) {err="unexpected host packing";return false;}
++    const size_t qbytes=size_t(H/32)*36;
++    std::vector<uint8_t> for_verify;
++    verify_target=nullptr;
++    if(wire_request==3){
++        for_verify.resize(size_t(T)*qbytes);
++        verify_target=for_verify.data();
++    }
+     if(pack_method<1 || pack_method>5){
+     for (int j = 0; j < n; ++j)
+         for (int r = 0; r < jobs[j].nt; ++r) {
+             const int32_t t = jobs[j].toks[r];
+-            if (ci[(size_t) t] < 0) { ci[(size_t) t] = n_need; std::memcpy(h_x + (size_t) n_need * H, x + (size_t) t * H, (size_t) H * sizeof(float)); ++n_need; }
++            if(t<0 || t>=T){err="bad row";return false;}
++            if(ci[t]<0) {
++                ci[t]=n_need;
++                if(wire_request==2)std::memcpy(reinterpret_cast<uint8_t*>(h_x)+size_t(n_need)*qbytes,
++                    reinterpret_cast<const uint8_t*>(x)+size_t(t)*qbytes,qbytes);
++                else std::memcpy(h_x+size_t(n_need)*H,x+size_t(t)*H,size_t(H)*sizeof(float));
++                if(wire_request==3)std::memcpy(for_verify.data()+size_t(n_need)*qbytes,
++                    reinterpret_cast<const uint8_t*>(x+size_t(T)*H)+size_t(t)*qbytes,qbytes);
++                ++n_need;
++            }
+         }
+
+     }else{

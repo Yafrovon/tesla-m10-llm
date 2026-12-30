@@ -33,4 +33,18 @@ Concurrent scores count all generated tokens over elapsed time, including prompt
 
 </details>
 
+## Quadro RTX 4000 and two M10s at 128K
+
+On a Dell Precision 5820 with 32 GB of system RAM, I kept all 10,240 experts in VRAM and the Qwen4-35B-A3B UD-Q8_K_XL lookup table in RAM. I packed the input rows once on the Quadro before sending them to the eight M10 GPUs. At 131,072 input tokens, this cut about **4 seconds from SQL prefill** and **5 seconds from Python prefill**. The paired replies matched byte for byte.
+
+| Prompt | FP32 prefill (tok/s) | Packed prefill (tok/s) | Packed decode (tok/s) |
+|:---|---:|---:|---:|
+| 32K SQL | 884.0 | **914.2** | 100.2 |
+| 128K SQL | 853.0 | **875.7** | 93.3 |
+| 128K Python | 841.7 | **870.9** | 87.7 |
+
+These are single-request measurements with two runs per method at 32K and one at 128K. The earlier chart combines three decode tasks. The packed transfer path is an archived experiment. The [CUDA dot-product change from #1](https://github.com/Yafrovon/tesla-m10-llm/issues/1) is included in the builds and was tested separately.
+
+[5820 results and test settings](results/precision-5820/README.md) · [Interactive temperature charts (download HTML)](results/precision-5820/thermals.html) · [Matched measurements](results/precision-5820/data/trials.csv)
+
 [WRX80 findings](results/FINDINGS.md) · [B450 findings](results/FINDINGS-b450.md) · [5070 driver setup](drivers/5070-m10/README.md) · [Integration guide](AGENTS.md)

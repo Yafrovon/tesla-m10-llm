@@ -98,7 +98,13 @@ python3 tests/strata-conc.py --url http://127.0.0.1:8094 --model qwen4 \
 * **Turing.** `2070s` uses 850 local slots and 512-token chunks. `2070s-balanced` trades a little decode speed for 4,096-token prefill with 40% streaming, full coverage and borrowing. `2070s-vram` and `2070s-vram-8` omit resident RAM experts. Keep the token embedding and PLE in RAM.
 * **Blackwell.** The single-user two-board preset uses 32 rows and S19 direct summation. The eight-slot preset uses 64 rows, shared input and S20 helper summation. Keep the dispatch client and helper together.
 * **Vega.** For two boards use `vega` for the short screen or `vega-general` for longer answers. Both retain 256-token prefill. Wider borrowed workspaces produced intermittent ROCm faults. They are excluded here.
-* **Historical differences.** Each GPU folder contains a presets.json file with source run labels. `1080-one` reconstructs the B450 Pascal settings on the common one-board base. `2070s-one-8` lacks a saved SQL screen in the lab directory. S25 P4000 presets omit the second-primary IPC export. The combined sources include later changes than some runs, including the Pascal RAM switch, the Basalt dispatch code and Vega mode selection. Use the historical measurements as references. No end-to-end inference run from this packaged checkout has been performed.
+* **Historical differences.** Each GPU folder contains a presets.json file with source run labels. `1080-one` reconstructs the B450 Pascal settings on the common one-board base. `2070s-one-8` lacks a saved SQL screen in the lab directory. S25 P4000 presets omit the second-primary IPC export. The combined sources include later changes than some runs, including the Pascal RAM switch, the Basalt dispatch code and Vega mode selection. Use the historical measurements as references. The [Precision 5820 study](../results/precision-5820/README.md) measured experimental Turing builds. The historical preset results predate the latest CUDA helper change.
+
+## M10 CUDA dot products
+
+The Pascal and Turing patches and the standalone Vega and Blackwell CUDA helpers carry [ABagOfPotato’s change from issue #1](https://github.com/Yafrovon/tesla-m10-llm/issues/1#issuecomment-7790618928). Each uses the pinned Strata header to select VMAD on Maxwell and native DP4A where available. Rebuild the affected family from a fresh build directory. Rebuilding Blackwell or Vega also requires moving the old `build/dispatch` or `build/helper` directory aside, respectively.
+
+The [parity test](../tests/README.md#maxwell-dot-product-parity) used eight M10 dies and a Quadro RTX 4000. I checked that all four patches produce the same CUDA source. I ran inference on the 5820 with the Turing build. The other GPU families have source checks only for this change.
 
 ## Source provenance
 

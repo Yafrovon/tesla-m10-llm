@@ -4,6 +4,8 @@ Use CUDA 12. The standard presets use RAM backing. Choose a `vram` preset to kee
 
 [Follow the Linux setup guide](../README.md#1-build-once-per-gpu-family) with `family=turing`. Run commands from `engines/`. The build applies [engine.patch](engine.patch) automatically.
 
+The [Quadro RTX 4000 experiments](../../results/precision-5820/README.md) use the Turing build with two four-die M10s and a different model pack. Their 128K results and experimental patches are separate from the 2070 SUPER presets below.
+
 ## Presets
 
 | Preset | M10 boards | Slots | Use |

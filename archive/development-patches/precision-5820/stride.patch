@@ -1,0 +1,92 @@
+--- a/src/core/remote_experts.cpp
++++ b/src/core/remote_experts.cpp
+@@ -964,6 +964,7 @@
+ // ---- HomeAI patch 0015: planar / sliced slots as the prompt path's weight source ------------------------------------------------------------
+ bool RemoteExperts::planar() const { return !ripc::client_tag() && planar_kind() == 8; }   // (patch 0017: only Q8 has the un-layout kernel)
+
++static thread_local int lab_stride=0;
+ bool RemoteExperts::un_queue(const int32_t* layers, const int32_t* experts, uint8_t* const* dst, int n, std::string& err) {
+     un_n_ = 0;
+     if (device_ < 0 || read_stream_ == nullptr || n <= 0 || n > kUn) { err = "helper weight source: batch outside its limits"; return false; }
+@@ -991,10 +992,19 @@
+     strata::kernels::q8p_unlayout((const unsigned long long*) d_un_ptr_, n, d_un_, s, ffs);
+     for (int i = 0; i < n; ++i) {
+         const uint8_t* img = d_un_ + (size_t) i * slot_b;
+-        const bool ok = check(cudaMemcpyAsync(dst[i] + (size_t) sl * gate_b, img, gate_b, cudaMemcpyDeviceToHost, s), "weight source gate rows", err, device_) &&
+-                        check(cudaMemcpyAsync(dst[i] + L.up_off + (size_t) sl * gate_b, img + gate_b, gate_b, cudaMemcpyDeviceToHost, s), "weight source up rows", err, device_) &&
+-                        check(cudaMemcpyAsync(h_un_down_ + (size_t) i * down_b, img + 2 * gate_b, down_b, cudaMemcpyDeviceToHost, s), "weight source down blocks", err, device_);
+-        if (!ok) { cudaStreamSynchronize(s); return false; }
++        auto* out=dst[i]+(size_t)sl*gate_b;
++        bool ok;
++        if(lab_stride&2) {
++            ok=check(cudaMemcpy2DAsync(out,L.up_off,img,gate_b,gate_b,2,cudaMemcpyDeviceToHost,s),"paired gate and up",err,device_);
++        } else {
++            ok=check(cudaMemcpyAsync(out,img,gate_b,cudaMemcpyDeviceToHost,s),"weight source gate rows",err,device_) &&
++               check(cudaMemcpyAsync(out+L.up_off,img+gate_b,gate_b,cudaMemcpyDeviceToHost,s),"weight source up rows",err,device_);
++        }
++        if(ok && !(lab_stride&1))ok=check(cudaMemcpyAsync(h_un_down_+size_t(i)*down_b,img+2*gate_b,down_b,cudaMemcpyDeviceToHost,s),"weight source down blocks",err,device_);
++        if(!ok){cudaStreamSynchronize(s);return false;}
++    }
++    if((lab_stride&1) && !check(cudaMemcpy2DAsync(h_un_down_,down_b,d_un_+2*gate_b,slot_b,down_b,n,cudaMemcpyDeviceToHost,s),"batched down",err,device_)){
++        cudaStreamSynchronize(s);return false;
+     }
+     un_n_ = n;
+     return true;
+@@ -1064,6 +1074,21 @@
+             if(!err_b.empty())err=err_b;
+             for(size_t i=0;i<n;++i)got[i]|=mask[i];
+             return;
++        }
++        lab_stride=0;
++        if(mode==2){
++            if(auto* path=std::getenv("LAB_STRIDE_FILE")){
++                if(auto* fp=std::fopen(path,"r")){
++                    int v=0;
++                    if(std::fscanf(fp,"%d",&v)==1 && v>=0 && v<=7)lab_stride=v;
++                    std::fclose(fp);
++                }
++            }
++            static int last_stride=-1;
++            if(last_stride!=lab_stride){
++                last_stride=lab_stride;
++                std::fprintf(stderr,"LAB: transfer flags %d, experts %zu\n",lab_stride,n);
++            }
+         }
+         if(mode==1 || mode==2) {
+             struct Board {
+@@ -1113,14 +1138,28 @@
+                         for(const auto* v:down_views)if(!v){ok=false;err="missing slice for weight row";}
+                         if(!ok)continue;
+                         const auto L = strata::kernels::native_expert_layout(8, 8, 2048, 512);
+-                        for(int z=0;z<b.batch;z++){
+-                            uint8_t* target=b.dest[b.at+z]+L.down_off;
+-                            for(int row=0;row<2048;row++){
+-                                size_t src=(size_t(z)*2048+row)*136;
+-                                for(int k=0;k<4;k++)
+-                                    std::memcpy(target+row*544+k*136,down_views[k]+src,136);
++                        // Copy the four thread-local pointers before handing a disjoint range to a second worker.
++                        const uint8_t* views[4]={down_views[0],down_views[1],down_views[2],down_views[3]};
++                        auto join_rows=[&](int lo,int hi){
++                            for(int z=lo;z<hi;++z){
++                                uint8_t* target=b.dest[b.at+z]+L.down_off;
++                                for(int row=0;row<2048;++row){
++                                    size_t src=(size_t(z)*2048+row)*136;
++                                    for(int k=0;k<4;k++)
++                                        std::memcpy(target+row*544+k*136,views[k]+src,136);
++                                }
+                             }
+-                        }
++                        };
++                        if((lab_stride&4) && b.batch>=4) {
++                            const int mid=b.batch/2;
++                            auto second=std::async(std::launch::async,[&]{
++                                cpu_set_t cp; CPU_ZERO(&cp); CPU_SET(4,&cp);
++                                sched_setaffinity(0,sizeof(cp),&cp);
++                                join_rows(mid,b.batch);
++                            });
++                            join_rows(0,mid);
++                            second.get();
++                        }else join_rows(0,b.batch);
+                     }
+                     for(int k=0;k<b.batch;k++)got[b.pos[b.at+k]]=1;
+                     b.at+=b.batch;
