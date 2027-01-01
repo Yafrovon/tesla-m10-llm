@@ -1,3 +1,3 @@
-input_tokens,cumulative_prefill_tok_s,estimated_decode_tok_s
-65536,600.8,60.7
-131072,568.4,58.6
+input_tokens,prefill_tok_s,decode_tok_s,prefill_s,output_tokens,decode_s,checks_passed,prompt_sha256
+65536,604.30,60.96,108.450,120,1.952,10,4538129602fd461b691faef008aa2d5606a5f8dcf25e7dbc774e2c6c10138bfe
+131072,568.40,58.58,230.598,120,2.031,10,77a4cda2e5884b3d1cf244c3f465e76bd7edac1ce0826c3c1329fcc60cc663eb

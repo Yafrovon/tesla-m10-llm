@@ -1,6 +1,6 @@
 # Mistral 5 Nano 95B Q4 with two M10s
 
-[Results and context estimates](../../../results/mistral-5-nano/README.md) · [Recorded native CLI profiles](profiles.json) · [Model checksums](models.sha256)
+[Measured SQL and vision results](../../../results/mistral-5-nano/README.md) · [Recorded native CLI profiles](profiles.json) · [Model checksums](models.sha256)
 
 I built on [ABagOfPotato's NemoChonk peer farm](https://github.com/ABagOfPotato/NemoChonk-95B-on-a-RTX-4000-Tesla-M10/tree/92dd0179441fbcce9fe6cc0627cad00690e64be3) for [Strata](https://github.com/Niko1221/Strata/tree/1503ce9f3b2b175c7b1feb74c1f2dd5cf58656e2). This is a separate build from the Qwen4 Turing presets. The patches here contain my changes on top of that contributor patch. The upstream [MIT notice](STRATA-LICENSE.txt) is included.
 
@@ -64,11 +64,15 @@ models=/path/to/model-directory
 (cd "$models" && sha256sum -c "$nano/models.sha256")
 python3 "$nano/prepare.py" long "$lab/long-sql" \
   --models "$models" --binary "$lab/r15/nemochonk/strata-nemochonk"
+python3 "$nano/prepare.py" long "$lab/context-sql" --contexts \
+  --models "$models" --binary "$lab/r15/nemochonk/strata-nemochonk"
 python3 "$nano/prepare.py" default "$lab/short-sql" \
   --models "$models" --binary "$lab/r16/nemochonk/strata-nemochonk"
 ```
 
-The helper writes a separate directory per batch. It prepares the native engine arguments, checks the SQL prompt hashes, and writes `jobs.tsv`, numbered questions and `run.sh`. The short SQL batch keeps the projector loaded. The original mixed runs asked image questions first, so a fresh SQL-only invocation can have different warm-up costs. To prepare one image question instead, append `--image /path/to/image.png --prompt "Describe the image"` with a fresh directory and a vision profile.
+The helper writes a separate directory per batch. It prepares the native engine arguments, checks the SQL prompt hashes, and writes `jobs.tsv`, numbered questions and `run.sh`. Use `context-sql` to reproduce the 65,536- and 131,072-token measurements. It removes evenly spaced archived log rows from the long SQL input, preserving the three current files and the question. The engine resets sequence state and generates a separate answer at each length.
+
+The short SQL batch keeps the projector loaded. The original mixed runs asked image questions first, so a fresh SQL-only invocation can have different warm-up costs. To prepare one image question instead, append `--image /path/to/image.png --prompt "Describe the image"` with a fresh directory and a vision profile.
 
 ## Check placement and cooling before running
 
