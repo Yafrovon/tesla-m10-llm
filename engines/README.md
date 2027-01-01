@@ -1,5 +1,7 @@
 # Reproduce the Q8 M10 setups on Linux
 
+For **Mistral 5 Nano 95B Q4** with a Quadro RTX 4000 and two M10s, use the [separate Strata build and four measured profiles](turing/mistral-5-nano/README.md). The presets below cover Qwen4 Q8.
+
 Choose your main GPU below. Its guide lists the presets and an example command. Run the shared scripts from `engines/`. The source archives and M10 helper code are included in [shared/](shared/README.md). Download weights separately.
 
 | Primary | Build | One M10 | Two M10s, single request | Two M10s, concurrent |

@@ -1,0 +1,10 @@
+run,phase,samples,min_image_tokens,max_image_tokens,mean_encode_s,mean_prefill_s,mean_decode_tok_s
+ecoReference,first,1,479,479,7.2853,8.39,60.55
+ecoReference,warm,3,479,489,2.1204,3.0797,60.4267
+ecoReference,repeat,2,479,479,0.0144,0.967,59.74
+ecoDraftFinal,first,1,479,479,2.6149,3.434,60.18
+ecoDraftFinal,warm,3,479,489,0.7584,1.51,59.7567
+ecoDraftFinal,repeat,2,479,479,0.0137,0.763,55.79
+ecoFinal,first,1,479,479,9.336,10.23,60.21
+ecoFinal,warm,3,479,489,0.7614,1.4953,58.6067
+ecoFinal,repeat,2,479,479,0.0142,0.7455,60.115

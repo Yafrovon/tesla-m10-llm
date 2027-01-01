@@ -1,0 +1,81 @@
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -2744,7 +2744,7 @@
+                                         mag+=double(ref53[u])*ref53[u];peak=std::max(peak,float(std::abs(d)));
+                                     }
+                                     double rel=std::sqrt(delta/std::max(mag,1.e-30));
+-                                    std::fprintf(stderr,"[groupcheck] %s group=%d expert=%d rel_l2=%.9g max_abs=%.9g\\n",
++                                    std::fprintf(stderr,"[groupcheck] %s group=%d expert=%d rel_l2=%.9g max_abs=%.9g\n",
+                                         m.gguf_up_exps.c_str(),base/4,m.peer_slot_to_expert[base][0],rel,peak);
+                                     if(!(mag>0 && rel<0.0001)){err="grouped split numerical check failed";return false;}
+                                 }
+--- a/engine/src/nemochonk/nc_kernels.cu
++++ b/engine/src/nemochonk/nc_kernels.cu
+@@ -6543,7 +6543,7 @@
+ void nc_set_mac53(int f){mac53=f;}
+ // Decode the MXFP4 block once per output row and reuse the eight signed
+ // words over the group's Q8 activations. Keep the existing shuffle order.
+-template<bool Down,int N,int OCC>
++template<bool Down,int N,int OCC,int CHAINS=8,int CACHE=0>
+ __global__ void __launch_bounds__(128,OCC) mac53kernel(
+     const uint8_t* __restrict__ q, const GpuExpertGroup* __restrict__ groups,
+     const int* __restrict__ ids,const float* __restrict__ coeff,
+@@ -6557,7 +6557,10 @@
+     const uint4* w=reinterpret_cast<const uint4*>(Down?g.w2_packed:g.w1_packed)+row*nb;
+     const uint8_t* sc=(Down?g.w2_scale:g.w1_scale)+row*nb;
+     __shared__ int tok[N];
+-    if(threadIdx.x<g.count)tok[threadIdx.x]=ids[g.tok_offset+threadIdx.x];
++    if(threadIdx.x<g.count){
++        int t=ids[g.tok_offset+threadIdx.x];
++        tok[threadIdx.x]=CACHE==1 && !Down ? t*stride : t;
++    }
+     __syncthreads();
+     float sum[N]={};
+     #pragma unroll 1
+@@ -6579,15 +6582,19 @@
+         #pragma unroll
+         for(int i=0;i<N;++i){
+             if(i>=g.count)break;
+-            const auto* x=q+(Down?(g.tok_offset+i):tok[i])*stride;
++            const auto* x=q+(Down?(g.tok_offset+i)*stride:tok[i]*(CACHE==1?1:stride));
+             const uint4* a=reinterpret_cast<const uint4*>(x)+b*2;
+-            const uint4 v0=__ldg(a),v1=__ldg(a+1);
+-            const int w0=STRATA_DP4A(pack[0],(int)v0.x,0),w1=STRATA_DP4A(pack[1],(int)v0.y,0);
+-            const int w2=STRATA_DP4A(pack[2],(int)v0.z,0),w3=STRATA_DP4A(pack[3],(int)v0.w,0);
+-            const int w4=STRATA_DP4A(pack[4],(int)v1.x,0),w5=STRATA_DP4A(pack[5],(int)v1.y,0);
+-            const int w6=STRATA_DP4A(pack[6],(int)v1.z,0),w7=STRATA_DP4A(pack[7],(int)v1.w,0);
++            const uint4 v0=CACHE==2?a[0]:__ldg(a),v1=CACHE==2?a[1]:__ldg(a+1);
++            const int vals[8]={(int)v0.x,(int)v0.y,(int)v0.z,(int)v0.w,
++                               (int)v1.x,(int)v1.y,(int)v1.z,(int)v1.w};
++            int part[CHAINS]={};
++            #pragma unroll
++            for(int u=0;u<8;++u)part[u%CHAINS]=STRATA_DP4A(pack[u],vals[u],part[u%CHAINS]);
++            int dot=0;
++            #pragma unroll
++            for(int u=0;u<CHAINS;++u)dot+=part[u];
+             const float d=scale*__ldg(reinterpret_cast<const float*>(x+K)+b);
+-            sum[i]=fmaf(float(w0+w1+w2+w3+w4+w5+w6+w7),d,sum[i]);
++            sum[i]=fmaf(float(dot),d,sum[i]);
+         }
+     }
+     #pragma unroll
+@@ -6606,6 +6613,19 @@
+ template<bool Down> static void mac53run(const uint8_t* q,const GpuExpertGroup* g,int ng,const int* ids,const float* c,
+                        __nv_bfloat16* h,float* out,float clamp,int max_tokens,cudaStream_t stream){
+     dim3 grid(Down?48:64,ng);
++    // Only for the no-lookup binary. Bits 22 and above select a microbenchmark.
++    if(max_tokens<=8) switch((mac53>>8)&15){
++        case 1: mac53kernel<Down,8,4,4,0><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 2: mac53kernel<Down,8,4,2,0><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 3: mac53kernel<Down,8,4,1,0><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 4: mac53kernel<Down,8,8,4,0><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 5: mac53kernel<Down,8,10,8,0><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 6: mac53kernel<Down,8,10,4,0><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 7: mac53kernel<Down,8,4,8,1><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 8: mac53kernel<Down,8,4,4,1><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 9: mac53kernel<Down,8,4,8,2><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++        case 10: mac53kernel<Down,8,6,8,0><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp); return;
++    }
+     if(max_tokens>12)mac53kernel<Down,16,4><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp);
+     else if(max_tokens>8)mac53kernel<Down,12,5><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp);
+     else if(mac53&32)mac53kernel<Down,8,8><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp);

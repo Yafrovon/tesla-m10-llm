@@ -1,5 +1,7 @@
 # RTX 2070 SUPER
 
+For the Quadro RTX 4000 with two M10s, see the [Mistral 5 Nano Q4 engine](mistral-5-nano/README.md) and its [SQL and vision benchmarks](../../results/mistral-5-nano/README.md).
+
 Use CUDA 12. The standard presets use RAM backing. Choose a `vram` preset to keep routed experts on the GPUs. The embedding and PLE table still use RAM.
 
 [Follow the Linux setup guide](../README.md#1-build-once-per-gpu-family) with `family=turing`. Run commands from `engines/`. The build applies [engine.patch](engine.patch) automatically.

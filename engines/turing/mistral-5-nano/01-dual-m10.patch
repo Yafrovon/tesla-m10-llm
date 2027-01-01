@@ -1,0 +1,1805 @@
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -2,6 +2,7 @@
+ // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
+ // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
+ #include "nc_engine.hpp"
++#include <cuda_fp16.h>
+ #include "nc_elastic.hpp"
+ #define NC_MMPROJ_STB_IMPL
+ #include "nc_mmproj.hpp"
+@@ -14,6 +15,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <filesystem>
++#include <future>
+ #include <fstream>
+ #include <numeric>
+ #include <random>
+@@ -198,7 +200,10 @@
+     int vram_slots = 0;
+ 
+     // Asymmetric Peer GPU VRAM resident pools, one per peer rank (--peer-device CSV; permanently pinned, no host RAM copy)
+-    static constexpr int MAX_PEERS = 5;
++    static constexpr int MAX_PEERS = 8;
++    bool two_boards = false;
++    int first_rank(int e) const { return two_boards ? peer_rank(e) : 0; }
++    int past_rank(int e) const { return two_boards ? first_rank(e)+4 : ws_ranks; }
+     uint8_t* d_peer_expert_pool[MAX_PEERS] = {};
+     int peer_vram_slots[MAX_PEERS] = {};
+     std::vector<int> peer_expert_to_slot[MAX_PEERS];
+@@ -259,7 +264,8 @@
+     // Width split: the expert's slice is resident on every participating rank.
+     bool ws_all_resident(int e) const {
+         if (!width_split || ws_ranks <= 0) return false;
+-        for (int r = 0; r < ws_ranks; ++r) {
++        if (two_boards && !on_peer(e)) return false;
++        for (int r = first_rank(e); r < past_rank(e); ++r) {
+             if (r >= MAX_PEERS || peer_expert_to_slot[r][(size_t)e] < 0) return false;
+         }
+         return true;
+@@ -861,7 +867,84 @@
+     }
+ };
+ 
++// Two-board reduction: a single warp acquires one sequence flag per active
++// helper. The following grid reads the mapped outputs in the original FP32 order.
++struct M10Replies {
++    const volatile uint32_t *ready[8];
++    const float *output[8];
++    uint32_t wanted[8];
++    int count;
++};
++__global__ void m10_acquire(M10Replies replies) {
++    const int lane=threadIdx.x;
++    if (lane>=replies.count) return;
++    const volatile uint32_t* flag=replies.ready[lane];
++    for (;;) {
++        uint32_t actual;
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++        asm volatile("ld.acquire.sys.global.u32 %0, [%1];" : "=r"(actual) : "l"(flag) : "memory");
++#else
++        actual=*flag;
++        __threadfence_system();
++#endif
++        if (actual>=replies.wanted[lane]) break;
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
++        __nanosleep(64);
++#endif
++    }
++    __threadfence_system();
++}
++__global__ void m10_add(float* out, M10Replies replies, int n) {
++    int i=blockIdx.x*blockDim.x+threadIdx.x;
++    if (i>=n) return;
++    float v=out[i];
++    #pragma unroll
++    for(int q=0;q<8;++q) if(q<replies.count)v+=replies.output[q][i];
++    out[i]=v;
++}
++
++// M10 return format experiment. One stream orders the payload kernel before
++// publication. The Quadro reads the pinned slot after the usual system acquire.
++__global__ void tx53half(const float* src, void* dst, int pairs){
++    int i=blockIdx.x*blockDim.x+threadIdx.x;
++    if(i<pairs){
++        float2 v=reinterpret_cast<const float2*>(src)[i];
++        reinterpret_cast<__half2*>(dst)[i]=__floats2half2_rn(v.x,v.y);
++    }
++}
++__global__ void tx53publish(volatile uint32_t* done, uint32_t val){
++    __threadfence_system();
++    *done=val;
++}
++template<bool Half>
++__global__ void rx53pair(float* out,M10Replies replies,int pairs){
++    int i=blockIdx.x*blockDim.x+threadIdx.x;
++    if(i>=pairs)return;
++    float2 v=reinterpret_cast<float2*>(out)[i];
++    #pragma unroll
++    for(int q=0;q<8;++q) if(q<replies.count){
++        float2 u;
++        if constexpr (Half)u=__half22float2(reinterpret_cast<const __half2*>(replies.output[q])[i]);
++        else u=reinterpret_cast<const float2*>(replies.output[q])[i];
++        v.x+=u.x;v.y+=u.y;
++    }
++    reinterpret_cast<float2*>(out)[i]=v;
++}
+ struct NcEngine::Impl {
++    int exp53=std::getenv("STRATA_NC_EXP53")?std::atoi(std::getenv("STRATA_NC_EXP53")):0;
++    cudaEvent_t prior_readers53[8]={};
++
++    static bool farm_opt(const char* k) { const char* v=std::getenv(k); return v && std::atoi(v)>0; }
++    bool dual_m10 = farm_opt("STRATA_NC_M10_DUAL");
++    int m10_rows = std::getenv("STRATA_NC_M10_GROUP") ? std::clamp(std::atoi(std::getenv("STRATA_NC_M10_GROUP")),0,8) : 0;
++    int m10_chunk = 0;
++    bool pack_m10 = farm_opt("STRATA_NC_M10_PACKET");
++    bool reuse_m10 = farm_opt("STRATA_NC_M10_LATENT");
++    bool fuse_m10 = farm_opt("STRATA_NC_M10_COMBINE");
++    bool check_m10 = farm_opt("STRATA_NC_M10_CHECK");
++    uint64_t work_m10[2][10] = {};
++    int loaded_m10 = 0;
++    int check_rows53=0;
+     SafetensorsDir st;
+     NcGgufDir gguf;
+     NcGgufDir mtp_gguf;
+@@ -1341,6 +1424,11 @@
+     int peer_group_rows = 0;                   // STRATA_NC_PEER_GROUP_ROWS cap (0 = auto)
+ 
+     ~Impl() {
++        if (dual_m10) for(int i=0; i<2; ++i) {
++            std::fprintf(stderr,"[dual] %s tasks primary",i?"single":"batch");
++            for(int j=0; j<10; ++j) std::fprintf(stderr," %llu",(unsigned long long)work_m10[i][j]);
++            std::fprintf(stderr," (primary, ranks 0..7, fallback)\n");
++        }
+         if (h_emb_stage) cudaFreeHost(h_emb_stage);
+         if (h_streams_bridge) cudaFreeHost(h_streams_bridge);
+     }
+@@ -2310,6 +2398,25 @@
+         return gguf_load_moe_dense_only(gguf, g, bpref, cfg, m, err, wide_shortcut);
+     }
+ 
++    struct Pack53 {
++        const MoeLayerWeights* owner=nullptr;
++        std::unique_ptr<uint8_t[]> up,down;
++        std::string error;
++    };
++    std::unique_ptr<Pack53> current53;
++    static std::unique_ptr<Pack53> read53(const MoeLayerWeights* m,int E){
++        auto b=std::make_unique<Pack53>();
++        if(!m || !m->gguf_src || m->is_kquant || E!=512)return b;
++        const size_t a=m->eb.raw_w1*size_t(E),d=m->eb.raw_w2*size_t(E);
++        if(!a || !d || a>(1ULL<<30) || d>(1ULL<<30))return b;
++        b->owner=m;
++        b->up.reset(new uint8_t[a]); b->down.reset(new uint8_t[d]);
++        if(!m->gguf_src->read_tensor(m->gguf_down_exps,b->down.get(),d,b->error) ||
++           !m->gguf_src->read_tensor(m->gguf_up_exps,b->up.get(),a,b->error)){
++            if(b->error.empty())b->error="incomplete expert slab";
++        }
++        return b;
++    }
+     bool gguf_read_one_expert(const MoeLayerWeights& m, int e, const NcConfig& cfg,
+                               uint8_t* dst, std::string& err) const {
+         const NcGgufDir& src = m.gguf_src ? *m.gguf_src : gguf;
+@@ -2318,6 +2425,14 @@
+             if (!src.read_slice(m.gguf_down_exps, (uint64_t)e * m.eb.raw_w2, dst + m.eb.w1_packed, m.eb.raw_w2, err)) return false;
+             return true;
+         } else {
++            if(current53 && current53->owner==&m && e>=0 && e<512){
++                nc_dq::convert_mxfp4_blk_to_ocp(current53->up.get()+size_t(e)*m.eb.raw_w1,dst,dst+m.eb.w1_packed,
++                                               cfg.expert_hidden_dim,cfg.expert_latent_dim);
++                auto* dst2=dst+m.eb.w1_packed+m.eb.w1_scale;
++                nc_dq::convert_mxfp4_blk_to_ocp(current53->down.get()+size_t(e)*m.eb.raw_w2,dst2,dst2+m.eb.w2_packed,
++                                               cfg.expert_latent_dim,cfg.expert_hidden_dim);
++                return true;
++            }
+             std::vector<uint8_t> r1(m.eb.raw_w1), r2(m.eb.raw_w2);
+             if (!src.read_slice(m.gguf_up_exps, (uint64_t)e * m.eb.raw_w1, r1.data(), m.eb.raw_w1, err)) return false;
+             if (!src.read_slice(m.gguf_down_exps, (uint64_t)e * m.eb.raw_w2, r2.data(), m.eb.raw_w2, err)) return false;
+@@ -2360,6 +2475,7 @@
+         }
+         m.peer_expert_rank.assign((size_t)E, -1);
+         m.width_split = false;
++        m.two_boards = dual_m10;
+         m.ws_mode = 0;
+         m.ws_ranks = 0;
+ 
+@@ -2389,6 +2505,9 @@
+         for (int r = 0; r < n_pr; ++r) peers_all_active = peers_all_active && peer_p[r] && peer_p[r]->active();
+         const bool ws_on = peer_width_split > 0 && peers_all_active && !m.is_kquant &&
+                             !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4;
++        if (m.two_boards && (!ws_on || n_pr!=8 || I%128 || L%32 || !skip_host_for_vram)) {
++            err="dual M10 needs aligned MXFP4 and static residency"; return false;
++        }
+         std::vector<bool> peer_all_res((size_t)E, false);
+         std::vector<int> ws_caps((size_t)n_pr, 0);
+         if (ws_on) {
+@@ -2396,7 +2515,7 @@
+             m.ws_mode = peer_width_split;
+             m.ws_ranks = n_pr;
+             for (int r = 0; r < n_pr; ++r) {
+-                nc_peer_slice_bounds(r, n_pr, I, m.ws_i0[r], m.ws_i1[r]);
++                nc_peer_slice_bounds(m.two_boards ? r%4 : r, m.two_boards ? 4 : n_pr, I, m.ws_i0[r], m.ws_i1[r]);
+                 ExpertBytes& seb = m.ws_slot_eb[r];
+                 seb = ExpertBytes{};
+                 seb.w1_packed = m.eb.w1_packed_slice(m.ws_i0[r], m.ws_i1[r], L);
+@@ -2408,14 +2527,39 @@
+             }
+             std::vector<int> hot_peer;
+             for (int e : exp_order) if (in_peer[(size_t)e]) hot_peer.push_back(e);
+-            for (int r = 0; r < n_pr; ++r) ws_caps[(size_t)r] = std::min<int>(ws_caps[(size_t)r], (int)hot_peer.size());
+-            nc_assign_peer_slices(hot_peer, ws_caps, pe2s, ps2e);
+             bool all_res = true;
+-            for (int e : hot_peer) {
+-                bool all = true;
+-                for (int r = 0; r < n_pr && all; ++r) all = pe2s[(size_t)r][(size_t)e] >= 0;
+-                peer_all_res[(size_t)e] = all;
+-                all_res = all_res && all;
++            if (m.two_boards) {
++                if ((int)hot_peer.size()+m.vram_slots!=E) {err="incomplete dual M10 placement";return false;}
++                uint64_t load[2]={};
++                int limit[2]={E,E};
++                for (int r=0;r<8;++r) {
++                    limit[r/4]=std::min(limit[r/4],ws_caps[r]);
++                    pe2s[r].assign(E,-1); ps2e[r].clear();
++                }
++                if(limit[0]+limit[1]<(int)hot_peer.size()){err="dual M10 capacity exceeded";return false;}
++                // Greedy measured-load balance with a hard slice capacity and stable tie-break.
++                for (int e: hot_peer) {
++                    int b=load[1]<load[0] || (load[1]==load[0] && ps2e[4].size()<ps2e[0].size());
++                    if(hot_counts && hot_counts[e]==0) b=ps2e[4].size()<ps2e[0].size();
++                    if((int)ps2e[4*b].size()>=limit[b]) b=1-b;
++                    load[b]+=hot_counts ? hot_counts[e] : 1;
++                    m.peer_expert_rank[e]=(int8_t)(4*b);
++                    for(int r=4*b;r<4*b+4;++r){pe2s[r][e]=(int)ps2e[r].size();ps2e[r].push_back(e);}
++                    peer_all_res[e]=true;
++                }
++                for(int r=0;r<8;++r)ws_caps[r]=(int)ps2e[r].size();
++                std::fprintf(stderr,"[dual] %s main=%d A=%d B=%d rows=%d heat=%llu,%llu measured=%d\n",
++                  m.gguf_up_exps.c_str(),m.vram_slots,ws_caps[0],ws_caps[4],I/4,
++                  (unsigned long long)load[0],(unsigned long long)load[1],int(hot_counts!=nullptr));
++            } else {
++                for (int r = 0; r < n_pr; ++r) ws_caps[(size_t)r] = std::min<int>(ws_caps[(size_t)r], (int)hot_peer.size());
++                nc_assign_peer_slices(hot_peer, ws_caps, pe2s, ps2e);
++                for (int e : hot_peer) {
++                    bool all = true;
++                    for (int r = 0; r < n_pr && all; ++r) all = pe2s[(size_t)r][(size_t)e] >= 0;
++                    peer_all_res[(size_t)e] = all;
++                    all_res = all_res && all;
++                }
+             }
+             m.pinned_mxfp4_no_host = skip_host_for_vram && all_res;
+         }
+@@ -2507,7 +2651,121 @@
+                 }
+             }
+         }
+-        if (n_pr > 0) {
++        if (m.two_boards) {
++            // Read and convert each GGUF expert once. Split all four destinations while the bytes are hot.
++            constexpr int BATCH=12;
++            if (cur_off) {err="unexpected dual host backing"; return false;}
++            std::vector<uint8_t> stage((size_t)BATCH*m.eb.total());
++            std::vector<uint8_t> parts[4];
++            for(auto& v:parts)v.resize((size_t)BATCH*m.ws_slot_eb[0].total());
++            for(int base:{0,4}) {
++                const auto& seb=m.ws_slot_eb[base];
++                for(int s0=0;s0<m.peer_vram_slots[base];s0+=BATCH){
++                    int cnt=std::min(BATCH,m.peer_vram_slots[base]-s0);
++                    std::vector<std::string> errors(cnt);
++                    std::vector<std::thread> workers;
++                    for(int j=0;j<cnt;++j) workers.emplace_back([&,j](){
++                        int e=m.peer_slot_to_expert[base][s0+j];
++                        auto* full=stage.data()+(size_t)j*m.eb.total();
++                        if(!gguf_read_one_expert(m,e,cfg,full,errors[j])){if(errors[j].empty()) errors[j]="GGUF read failed";return;}
++                        for(int q=0;q<4;++q)nc_copy_mxfp4_slice(full,parts[q].data()+(size_t)j*seb.total(),
++                            m.eb,seb,m.ws_i0[q],m.ws_i1[q],L,I);
++                    });
++                    for(auto& t:workers)t.join();
++                    for(auto& e:errors)if(!e.empty()){err=e;return false;}
++                    for(int q=0;q<4;++q){
++                        int r=base+q;
++                        NC_CUDA_CHECK(cudaSetDevice(peer_p[r]->dev_id));
++                        NC_CUDA_CHECK(cudaMemcpy(m.peer_slot_base(r,s0,m.eb),parts[q].data(),cnt*seb.total(),cudaMemcpyHostToDevice));
++                    }
++                    if (check_m10 && s0==0 && loaded_m10%5==0) {
++                        // Compare the actual four resident slots against a full FP32-accumulating
++                        // MXFP4 call on the same generation GPU. No model state or KV is touched.
++                        std::vector<uint16_t> input(L);
++                        for(int i=0;i<L;++i)input[i]=host_f32_to_bf16(((i*37+base*11+loaded_m10)%137-68)/48.f);
++                        std::vector<float> full(L),parts_sum(L,0.f),y(L);
++                        // Exercise eight distinct inputs on a real resident expert. The
++                        // reference uses the unsliced 4096-wide grouped kernel. The four
++                        // dies use the live optimized 1024-wide kernels.
++                        constexpr int M53=8;
++                        const bool test53=farm_opt("STRATA_NC_GROUPCHECK53") && L==768 && I==4096 && check_rows53>=M53;
++                        std::vector<uint16_t> ix53(M53*L);
++                        std::vector<float> ys53(M53*L,0),ref53(M53*L),res53(M53*L);
++                        for(int u=0;u<M53*L;u++)ix53[u]=host_f32_to_bf16((((u*37+loaded_m10*3+base)%151)-75)/48.f);
++                        for(int q=-1;q<4;++q){
++                            int r=base+std::max(q,0);
++                            auto& P=*peer_p[r];
++                            NC_CUDA_CHECK(cudaSetDevice(P.dev_id));
++                            uint8_t* tmp=nullptr;
++                            if(q<0){
++                                NC_CUDA_CHECK(cudaMalloc((void**)&tmp,m.eb.total()));
++                                NC_CUDA_CHECK(cudaMemcpy(tmp,stage.data(),m.eb.total(),cudaMemcpyHostToDevice));
++                            }
++                            const auto& layout=q<0?m.eb:seb;
++                            const uint8_t* p1=q<0?tmp:m.peer_slot_base(r,0,m.eb);
++                            const uint8_t* s1=p1+layout.w1_packed;
++                            const uint8_t* p2=s1+layout.w1_scale;
++                            const uint8_t* s2=p2+layout.w2_packed;
++                            int idx=0; float coeff=1;
++                            NC_CUDA_CHECK(cudaMemcpy(P.d_latent_in,input.data(),L*2,cudaMemcpyHostToDevice));
++                            NC_CUDA_CHECK(cudaMemcpy(P.d_w1_ptrs,&p1,sizeof(p1),cudaMemcpyHostToDevice));
++                            NC_CUDA_CHECK(cudaMemcpy(P.d_s1_ptrs,&s1,sizeof(s1),cudaMemcpyHostToDevice));
++                            NC_CUDA_CHECK(cudaMemcpy(P.d_w2_ptrs,&p2,sizeof(p2),cudaMemcpyHostToDevice));
++                            NC_CUDA_CHECK(cudaMemcpy(P.d_s2_ptrs,&s2,sizeof(s2),cudaMemcpyHostToDevice));
++                            NC_CUDA_CHECK(cudaMemcpy(P.d_task_tok,&idx,sizeof(idx),cudaMemcpyHostToDevice));
++                            NC_CUDA_CHECK(cudaMemcpy(P.d_task_wt,&coeff,sizeof(coeff),cudaMemcpyHostToDevice));
++                            NC_CUDA_CHECK(cudaMemsetAsync(P.d_latent_accum,0,L*4,P.stream));
++                            nc_mxfp4_experts_gpu_batched(P.d_latent_in,P.d_w1_ptrs,P.d_s1_ptrs,P.d_w2_ptrs,P.d_s2_ptrs,
++                                P.d_task_tok,P.d_task_wt,P.d_moe_inter,P.d_latent_accum,1,L,q<0?I:I/4,cfg.clamp_scale,P.stream);
++                            NC_CUDA_CHECK(cudaStreamSynchronize(P.stream));
++                            NC_CUDA_CHECK(cudaMemcpy(y.data(),P.d_latent_accum,L*4,cudaMemcpyDeviceToHost));
++                            if(test53){
++                                if(!P.d_moe_lat_q8 || !P.d_moe_inter_q8){err="Q8 scratch missing";return false;}
++                                GpuExpertGroup grp{};
++                                grp.w1_packed=p1;grp.w1_scale=s1;grp.w2_packed=p2;grp.w2_scale=s2;
++                                grp.tok_offset=0;grp.count=M53;
++                                int32_t ids[M53];float alpha[M53];
++                                for(int t=0;t<M53;t++){ids[t]=(3*t+1)%M53;alpha[t]=float(t+1)/M53;}
++                                NC_CUDA_CHECK(cudaMemcpy(P.d_groups,&grp,sizeof(grp),cudaMemcpyHostToDevice));
++                                NC_CUDA_CHECK(cudaMemcpy(P.d_task_tok,ids,sizeof(ids),cudaMemcpyHostToDevice));
++                                NC_CUDA_CHECK(cudaMemcpy(P.d_task_wt,alpha,sizeof(alpha),cudaMemcpyHostToDevice));
++                                NC_CUDA_CHECK(cudaMemcpy(P.d_latent_in,ix53.data(),M53*L*2,cudaMemcpyHostToDevice));
++                                NC_CUDA_CHECK(cudaMemsetAsync(P.d_latent_accum,0,M53*L*4,P.stream));
++                                nc_mxfp4_experts_gpu_grouped(P.d_latent_in,P.d_groups,1,P.d_task_tok,P.d_task_wt,
++                                    P.d_moe_inter,P.d_latent_accum,L,q<0?I:I/4,cfg.clamp_scale,
++                                    P.stream,false,M53,P.d_moe_lat_q8,P.d_moe_inter_q8,M53,M53);
++                                NC_CUDA_CHECK(cudaStreamSynchronize(P.stream));
++                                NC_CUDA_CHECK(cudaMemcpy(res53.data(),P.d_latent_accum,L*M53*4,cudaMemcpyDeviceToHost));
++                                if(q<0)ref53=res53;else for(int u=0;u<L*M53;u++)ys53[u]+=res53[u];
++                                if(q==3){
++                                    double mag=0,delta=0;float peak=0;
++                                    for(int u=0;u<L*M53;u++){
++                                        const double d=double(ref53[u])-ys53[u];delta+=d*d;
++                                        mag+=double(ref53[u])*ref53[u];peak=std::max(peak,float(std::abs(d)));
++                                    }
++                                    double rel=std::sqrt(delta/std::max(mag,1.e-30));
++                                    std::fprintf(stderr,"[groupcheck] %s group=%d expert=%d rel_l2=%.9g max_abs=%.9g\\n",
++                                        m.gguf_up_exps.c_str(),base/4,m.peer_slot_to_expert[base][0],rel,peak);
++                                    if(!(mag>0 && rel<0.0001)){err="grouped split numerical check failed";return false;}
++                                }
++                            }
++                            if(q<0){full=y; NC_CUDA_CHECK(cudaFree(tmp));}
++                            else for(int i=0;i<L;++i)parts_sum[i]+=y[i];
++                        }
++                        double mag=0,delta=0;float peak=0;
++                        for(int i=0;i<L;++i){
++                            float d=parts_sum[i]-full[i];mag+=full[i]*full[i];delta+=d*d;peak=std::max(peak,std::abs(d));
++                        }
++                        double rel=std::sqrt(delta/std::max(mag,1.e-30));
++                        std::fprintf(stderr,"[check] %s group=%d expert=%d rel_l2=%.9g max_abs=%.9g\n",
++                            m.gguf_up_exps.c_str(),base/4,m.peer_slot_to_expert[base][0],rel,peak);
++                        if(!(mag>0 && rel<0.0001)){err="M10 sliced numerical check failed";return false;}
++                    }
++                }
++            }
++            ++loaded_m10;
++            NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
++        } else if (n_pr > 0) {
+             constexpr int BATCH = 16;
+             std::vector<uint8_t> stage((size_t)BATCH * m.eb.total());
+             for (int r = 0; r < n_pr; ++r) {
+@@ -2985,6 +3243,7 @@
+             plan.peer_group_tc[r] = false;
+             plan.max_peer_group[r] = 0;
+         }
++        const bool group_slices=m.two_boards && m10_rows>0 && T>=16;
+         plan.use_grouped_gpu = (T > 1);
+         plan.use_task_pkt = (!plan.use_grouped_gpu && K <= GpuTaskPacket::MAX_K);
+         plan.use_group_pkt = false;
+@@ -3100,7 +3359,7 @@
+                     const bool all_res = m.ws_all_resident(e);
+                     if (all_res || ws2_stage_ok) {
+                         stats.peer_expert_hits++;
+-                        for (int r = 0; r < m.ws_ranks; ++r) {
++                        for (int r = m.first_rank(e); r < m.past_rank(e); ++r) {
+                             const int s = m.peer_expert_to_slot[(size_t)r][(size_t)e];
+                             auto& P = peers[(size_t)r];
+                             if (s < 0) {
+@@ -3339,10 +3598,10 @@
+                 const int prank = m.peer_rank(e);
+                 const auto& pb = peer_buckets[(size_t)e];
+                 if (!pb.empty()) {
+-                    if (m.width_split) {
++                    if (m.width_split && !group_slices) {
+                         // One task per (token, expert) on every rank; each rank runs its own row slice.
+                         // Mode 2: a rank without the slice stages it from the host arena instead.
+-                        for (int r = 0; r < m.ws_ranks; ++r) {
++                        for (int r = m.first_rank(e); r < m.past_rank(e); ++r) {
+                             const int s = m.peer_expert_to_slot[(size_t)r][(size_t)e];
+                             if (s >= 0) {
+                                 auto& P = peers[(size_t)r];
+@@ -3363,8 +3622,14 @@
+                             }
+                         }
+                     } else if (prank >= 0) {
++                      // Reuse each slice across consecutive routes to the same expert.
++                      const int base_rank=prank;
++                      for(int prank=base_rank;prank<base_rank+(group_slices?4:1);++prank){
+                         int pslot = m.peer_expert_to_slot[(size_t)prank][(size_t)e];
+-                        const size_t cap = (m.slices[(size_t)e].fmt == ExpertFmt::MXFP4) ? max_peer_g[prank] : base_gpu_g;
++                        const bool extended53=group_slices && L==768 && cfg.expert_hidden_dim==4096 && (exp53&24)==24;
++                        const size_t cap=extended53 && (exp53&192) ? ((exp53&128)?16:12) :
++                            group_slices ? std::min((size_t)m10_rows,max_peer_g[prank]) :
++                            ((m.slices[(size_t)e].fmt == ExpertFmt::MXFP4) ? max_peer_g[prank] : base_gpu_g);
+                         for (size_t i = 0; i < pb.size(); i += cap) {
+                             int c = (int)std::min<size_t>(cap, pb.size() - i);
+                             plan.max_peer_group[prank] = std::max(plan.max_peer_group[prank], c);
+@@ -3382,6 +3647,7 @@
+                             }
+                             p_tok_off[prank] += c;
+                         }
++                      }
+                     }
+                 }
+                 auto& cb = cpu_buckets[(size_t)e];
+@@ -3432,9 +3698,25 @@
+             }
+         }
+ 
++        if (m.two_boards) {
++            auto& w=work_m10[T==1];
++            w[0]+=plan.n_gpu_tasks;
++            for(int r=0;r<8;++r) w[1+r]+=plan.n_peer_tasks[r];
++            w[9]+=T*K-plan.n_gpu_tasks-plan.n_peer_tasks[0]-plan.n_peer_tasks[4];
++        }
+         // Launch Peer GPU experts asynchronously (100% parallel with GPU0 mixer+shared+hot MoE & CPU AVX2!)
+         {
+             const int n_lat = T * L;
++            uint16_t* shared_bf16 = nullptr;
++            // All reader events belong to pinned input slots which remain allocated.
++            // Finish the previous fanout before writing a new generation, including
++            // on transition to a partial batch, a decode token or a different flag.
++            if(m.two_boards) for(auto& ev:prior_readers53) if(ev) {
++                if (cudaEventSynchronize(ev)!=cudaSuccess) std::abort();
++                ev=nullptr;
++            }
++            const bool broadcast53=m.two_boards && reuse_m10 && (exp53&1) && T>=16;
++            const bool short53=m.two_boards && (exp53&2) && T>=16 && fuse_m10 && peer_direct_signal && peers.size()==8 && !(n_lat&1);
+             for (int r = 0; r < (int)peers.size(); ++r) {
+                 if (plan.n_peer_tasks[r] <= 0 || !peers[(size_t)r].active()) continue;
+                 auto& P = peers[(size_t)r];
+@@ -3455,12 +3737,18 @@
+                     P.in_ring_busy[islot] = false;
+                 }
+                 uint16_t* dst_bf16 = reinterpret_cast<uint16_t*>(P.h_latent_in_ring[islot]);
+-                nc_f32_to_bf16_cpu(h_latf, dst_bf16, (size_t)n_lat);
++                if(shared_bf16 && broadcast53) dst_bf16=shared_bf16;
++                else if (shared_bf16) std::memcpy(dst_bf16,shared_bf16,(size_t)n_lat*sizeof(uint16_t));
++                else {
++                    nc_f32_to_bf16_cpu(h_latf, dst_bf16, (size_t)n_lat);
++                    if (reuse_m10 && m.two_boards) shared_bf16=dst_bf16;
++                }
+ 
+                 cudaMemsetAsync(P.d_latent_accum, 0, (size_t)n_lat * sizeof(float), P.stream);
+-                cudaMemcpyAsync(P.d_latent_in, P.h_latent_in_ring[islot], (size_t)n_lat * sizeof(__nv_bfloat16),
++                cudaMemcpyAsync(P.d_latent_in, dst_bf16, (size_t)n_lat * sizeof(__nv_bfloat16),
+                                 cudaMemcpyHostToDevice, P.stream);
+                 cudaEventRecord(P.in_h2d_ev[islot], P.stream);
++                if(broadcast53)prior_readers53[r]=P.in_h2d_ev[islot];
+                 P.in_ring_busy[islot] = true;
+ 
+                 // STRATA_NC_PHASE_TIMERS: expert-kernel window of this rank (the copies above excluded).
+@@ -3475,7 +3763,7 @@
+                 const bool ph_rec = phase.on && !P.ph_pending;
+                 if (ph_rec) cudaEventRecord(P.ph_ev[0], P.stream);
+ 
+-                if (m.width_split) {
++                if (m.width_split && !group_slices) {
+                     // Each rank computes its row slice of every routed expert; the partial latent is
+                     // summed by the primary in ascending rank order in finish_moe_routed. The slot is a
+                     // compact [slice rows x L] (w1) / [L x slice rows] (w2) tensor, so it is launched as a
+@@ -3500,7 +3788,20 @@
+                             P.d_moe_lat_q8, P.d_moe_inter_q8, T);
+                     };
+                     const int n_res = plan.n_peer_resident[r];
+-                    if (n_res > 0) {
++                    if (m.two_boards && pack_m10 && plan.use_task_pkt && plan.peer_pkt_slot[r]>=0 && n_res>0) {
++                        const int id=plan.peer_pkt_slot[r];
++                        auto& h=P.h_task_pkt[id];
++                        auto& d=P.d_task_pkt[id];
++                        for(int j=0;j<n_res;++j){
++                            h.w1_ptrs[j]=P.h_w1_ptrs[j]; h.s1_ptrs[j]=P.h_s1_ptrs[j];
++                            h.w2_ptrs[j]=P.h_w2_ptrs[j]; h.s2_ptrs[j]=P.h_s2_ptrs[j];
++                            h.tok_idx[j]=P.h_task_tok[j]; h.weights[j]=P.h_task_wt[j];
++                        }
++                        cudaMemcpyAsync(&d,&h,sizeof(h),cudaMemcpyHostToDevice,P.stream);
++                        nc_mxfp4_experts_gpu_batched(P.d_latent_in,d.w1_ptrs,d.s1_ptrs,d.w2_ptrs,d.s2_ptrs,
++                            d.tok_idx,d.weights,P.d_moe_inter,P.d_latent_accum,n_res,L,ws_w,cfg.clamp_scale,
++                            P.stream,0,ws_w,P.d_moe_lat_q8,P.d_moe_inter_q8,T);
++                    } else if (n_res > 0) {
+                         copy_tasks(P.h_w1_ptrs, P.h_s1_ptrs, P.h_w2_ptrs, P.h_s2_ptrs,
+                                    P.h_task_tok, P.h_task_wt, n_res);
+                         launch(n_res);
+@@ -3619,7 +3920,7 @@
+                         nc_mxfp4_experts_gpu_grouped(
+                             P.d_latent_in, p_grps, plan.n_peer_groups[r],
+                             p_toks, p_wts, P.d_moe_inter, P.d_latent_accum,
+-                            L, cfg.expert_hidden_dim, cfg.clamp_scale, P.stream,
++                            L, group_slices ? m.ws_i1[r]-m.ws_i0[r] : cfg.expert_hidden_dim, cfg.clamp_scale, P.stream,
+                             plan.peer_group_tc[r], plan.max_peer_group[r],
+                             P.d_moe_lat_q8, P.d_moe_inter_q8, T, plan.n_peer_tasks[r]);
+                     }
+@@ -3631,7 +3932,10 @@
+                 }
+                 if (peer_direct_signal) {
+                     plan.peer_wait_seq[r] = ++P.seq;
+-                    nc_peer_copy_and_signal(P.d_latent_accum, P.d_latent_out_peer[oslot], n_lat,
++                    if(short53){
++                        tx53half<<<(n_lat/2+255)/256,256,0,P.stream>>>(P.d_latent_accum,P.d_latent_out_peer[oslot],n_lat/2);
++                        tx53publish<<<1,1,0,P.stream>>>(P.d_done_flag_peer,plan.peer_wait_seq[r]);
++                    } else nc_peer_copy_and_signal(P.d_latent_accum, P.d_latent_out_peer[oslot], n_lat,
+                                             P.d_blocks_finished, P.d_done_flag_peer, plan.peer_wait_seq[r],
+                                             P.stream);
+                 } else {
+@@ -3923,6 +4227,25 @@
+         {
+             const int n_lat = T * L;
+             const int n_pr = (int)peers.size();
++            const bool fuse=dual_m10 && fuse_m10 && peer_direct_signal && n_pr==8;
++            if (fuse) {
++                M10Replies replies{};
++                for (int r=0; r<n_pr; ++r) {
++                    if (plan.n_peer_tasks[r]<=0 || !peers[r].active()) continue;
++                    int q=replies.count++;
++                    replies.ready[q]=peers[r].d_done_flag_main;
++                    replies.wanted[q]=plan.peer_wait_seq[r];
++                    replies.output[q]=peers[r].d_latent_out_main[plan.peer_out_slot[r]];
++                }
++                if (replies.count>0) {
++                    m10_acquire<<<1,32,0,g.stream>>>(replies);
++                    if(m.two_boards && (exp53&2) && T>=16 && !(n_lat&1))
++                        rx53pair<true><<<(n_lat/2+127)/128,128,0,g.stream>>>(g.d_latent_accum,replies,n_lat/2);
++                    else if(m.two_boards && (exp53&4) && T>=16 && !(n_lat&1))
++                        rx53pair<false><<<(n_lat/2+127)/128,128,0,g.stream>>>(g.d_latent_accum,replies,n_lat/2);
++                    else m10_add<<<(n_lat+127)/128,128,0,g.stream>>>(g.d_latent_accum,replies,n_lat);
++                }
++            }
+             // Wait for every rank's D2H before reading it; then enqueue the H2D + fp32 adds in ascending rank order on
+             // the main stream so the accumulation order (and therefore the result) is deterministic.
+             if (!peer_direct_signal) {
+@@ -3934,7 +4257,9 @@
+                 if (plan.n_peer_tasks[r] <= 0 || !peers[(size_t)r].active()) continue;
+                 auto& P = peers[(size_t)r];
+                 const int oslot = plan.peer_out_slot[r];
+-                if (peer_direct_signal) {
++                if (fuse) {
++                    // Record the same ring events after the shared kernel.
++                } else if (peer_direct_signal) {
+                     nc_wait_flag_ge(P.d_done_flag_main, plan.peer_wait_seq[r], g.stream);
+                     nc_add_f32(g.d_latent_accum, P.d_latent_out_main[oslot], (int64_t)n_lat, g.stream);
+                 } else {
+@@ -4146,7 +4471,10 @@
+                      (int)all_n, all_n ? (double)all_sum / (double)all_n : 0.0,
+                      (unsigned long long)all_max);
+         if (!route_hist_path.empty()) {
+-            std::ofstream ofs(route_hist_path, std::ios::trunc);
++            static int trace53=0;
++            std::string target=route_hist_path;
++            if(std::getenv("STRATA_NC_ROUTE_SERIES"))target+="."+std::to_string(++trace53)+"-"+std::to_string(T);
++            std::ofstream ofs(target, std::ios::trunc);
+             if (ofs) {
+                 ofs << "layer,expert,count,peer\n";
+                 for (int li = 0; li < n_layers; ++li) {
+@@ -4482,6 +4810,9 @@
+         impl_->peer_direct_signal = (env_ds != nullptr && std::atoi(env_ds) != 0);
+     }
+     impl_->peer_width_split = std::min(2, std::max(0, opts.peer_width_split));
++    if (impl_->dual_m10 && (opts.peer_devices.size()!=8 || opts.peer_width_split!=1 || opts.elastic)) {
++        err = "M10 dual requires eight peers, --peer-width-split 1, no elastic"; return false;
++    }
+     impl_->taps_dumped = false;
+     impl_->fp8_linear_count = 0;
+     impl_->kquant_linear_count = 0;
+@@ -4680,6 +5011,7 @@
+         else                                                                 Tmax = 256;
+     }
+     opts_.max_chunk = Tmax;
++    impl_->check_rows53=Tmax;
+     const int H = cfg_.dim;
+     const int R = cfg_.num_residuals;
+     const int L = cfg_.expert_latent_dim;
+@@ -5398,6 +5730,8 @@
+             if (sum_eb > 0) slots_per_layer = (int)(avail_b / sum_eb);
+             slots_per_layer = std::min(slots_per_layer, cfg_.num_experts);
+         }
++        if (impl_->dual_m10 && std::getenv("STRATA_NC_MAIN_CAP"))
++            slots_per_layer=std::min(slots_per_layer,std::max(0,std::atoi(std::getenv("STRATA_NC_MAIN_CAP"))));
+         if (opts.elastic && !gpu_moes.empty() && slots_per_layer > 0) {
+             size_t total_exp_bytes = 0;
+             for (auto& pr : gpu_moes) {
+@@ -5430,7 +5764,16 @@
+         PeerCtx* const* peer_arg = peer_args.empty() ? nullptr : peer_args.data();
+         const int* peer_sl_arg = peer_sl_args.empty() ? nullptr : peer_sl_args.data();
+         const int n_peer_arg = (int)peer_args.size();
++        const bool bulk53=impl_->dual_m10 && Impl::farm_opt("STRATA_NC_PRELOAD53") && !gpu_moes.empty();
++        std::future<std::unique_ptr<Impl::Pack53>> next53;
++        size_t index53=0;
++        if(bulk53)next53=std::async(std::launch::async,Impl::read53,gpu_moes[0].first,cfg_.num_experts);
+         for (auto& pr : gpu_moes) {
++            if(bulk53){
++                impl_->current53=next53.get();
++                if(!impl_->current53->error.empty()){err=impl_->current53->error;impl_->current53.reset();return false;}
++                if(++index53<gpu_moes.size())next53=std::async(std::launch::async,Impl::read53,gpu_moes[index53].first,cfg_.num_experts);
++            }
+             MoeLayerWeights* mp = pr.first;
+             const int mi = pr.second;
+             // Measured heat for this MoE layer: an explicit route plan wins over the eprof counts;
+@@ -5444,7 +5787,9 @@
+             bool ok = use_gguf_exp
+                 ? impl_->gguf_load_moe_experts_placed(g, *mp, cfg_, slots_per_layer, opts.promote_thresh, err, peer_arg, peer_sl_arg, n_peer_arg, hot_ptr, impl_->route_plan_loaded)
+                 : impl_->load_moe_experts_placed(g, *mp, cfg_, slots_per_layer, opts.promote_thresh, err, peer_arg, peer_sl_arg, n_peer_arg, hot_ptr, impl_->route_plan_loaded);
++            impl_->current53.reset();
+             if (!ok) return false;
++            if(bulk53 && index53==gpu_moes.size())std::fprintf(stderr,"[bulk] %zu layers completed, staging released\n",index53);
+             // Per-rank assigned measured load for the placement summary: a whole-expert slot on
+             // rank r carries that expert's measured count (width-split slices are not modeled).
+             if (hot_ptr != nullptr && gi == 0 && !mp->width_split && !impl_->peers.empty()) {
+@@ -5461,7 +5806,7 @@
+                 NC_CUDA_CHECK(cudaEventCreateWithFlags(&mp->promo_ev, cudaEventDisableTiming));
+             }
+             total_vram_exp += mp->vram_slots;
+-            total_peer_exp += mp->peer_total_slots();
++            total_peer_exp += mp->two_boards ? mp->peer_total_slots()/4 : mp->peer_total_slots();
+             total_ram_bytes += mp->host_arena_bytes;
+             placement_.expert_vram_gib[(size_t)gi] += (double)((size_t)mp->vram_slots * mp->eb.total()) / (1024.0 * 1024.0 * 1024.0);
+             placement_.peer_expert_vram_gib += (double)mp->peer_pool_total_bytes(mp->eb) / (1024.0 * 1024.0 * 1024.0);
+@@ -5589,6 +5934,13 @@
+                 if (impl_->mtp.loaded)
+                     gib_r += (double)impl_->mtp.moe.peer_pool_bytes(r, impl_->mtp.moe.eb) / (1024.0 * 1024.0 * 1024.0);
+             }
++            if (impl_->dual_m10) {
++                int count=0;
++                for(const auto& bw:impl_->blocks) if(bw.moe.two_boards)count+=bw.moe.peer_vram_slots[r];
++                std::fprintf(stderr,"[nc]   Peer GPU %d (%s, sm_%d): group=%d quarter=%d slots=%d experts=%.4f GiB\n",
++                    (int)r+1,P.dev_name.c_str(),P.sm_version,(int)r/4,(int)r%4,count,gib_r);
++                continue;
++            }
+             std::fprintf(stderr, "[nc]   Peer GPU %d/%d %d (%s, sm_%d, direct_signal=%d): experts=%.2f GiB (%d/%d slots/MoE = %.1f%%)\n",
+                          (int)r + 1, (int)impl_->peers.size(), P.dev_id, P.dev_name.c_str(), P.sm_version,
+                          (int)impl_->peer_direct_signal, gib_r, slots_r, cfg_.num_experts,
+@@ -5612,6 +5964,29 @@
+     return true;
+ }
+ 
++void NcEngine::dual_switch(int flags, int chunk) {
++    if (!impl_ || !impl_->dual_m10 || flags<0) return;
++    impl_->pack_m10=flags&1;
++    impl_->reuse_m10=flags&2;
++    impl_->peer_direct_signal=flags&4;
++    impl_->fuse_m10=flags&8;
++    impl_->exp53=flags>>14;
++    extern void nc_set_mac53(int);
++    nc_set_mac53(impl_->exp53);
++    extern void nc_set_tile53(int);
++    nc_set_tile53((flags>>9)&31);
++    constexpr int widths[8]={0,2,4,8,1,3,6,7};
++    impl_->m10_rows=widths[(flags>>4)&7];
++    impl_->m10_chunk=chunk>0 ? std::min(opts_.max_chunk,chunk) : 0;
++}
++void NcEngine::dual_work(const char* label) {
++    if (!impl_ || !impl_->dual_m10) return;
++    auto& w=impl_->work_m10;
++    std::fprintf(stderr,"[work] %s",label);
++    for(int j=0;j<10;++j)std::fprintf(stderr," %llu",(unsigned long long)(w[0][j]+w[1][j]));
++    std::fprintf(stderr,"\n");
++    std::memset(w,0,sizeof(w));
++}
+ void NcEngine::reset_state() {
+     cur_pos_ = 0;
+     active_tokens_.clear();
+@@ -6026,9 +6401,12 @@
+     }
+ 
+     const bool do_dump = !opts_.dump_taps_dir.empty() && !impl_->taps_dumped;
++    const bool show53=T>=8192 && std::getenv("STRATA_NC_PROGRESS53");
++    const auto origin53=std::chrono::steady_clock::now();
++    int emitted53=0;
+     int done = 0;
+     while (done < T) {
+-        int chunk = std::min(T - done, opts_.max_chunk);
++        int chunk = std::min(T - done, impl_->m10_chunk>0 ? impl_->m10_chunk : opts_.max_chunk);
+         if (!impl_->ensure_kv_mapped(cur_pos_ + chunk, cfg_, opts_, stats_, err)) return false;
+         bool is_last_chunk = (done + chunk == T);
+         const int H = cfg_.dim;
+@@ -6246,6 +6624,12 @@
+         cudaMemcpyAsync(gl.d_saved_last_h, last_h, (size_t)H * 2, cudaMemcpyDeviceToDevice, gl.stream);
+ 
+         done += chunk;
++        if(show53 && (done-emitted53>=8192||done==T)){
++            NC_CUDA_CHECK(cudaStreamSynchronize(impl_->gpus.back().stream));
++            double sec=std::chrono::duration<double>(std::chrono::steady_clock::now()-origin53).count();
++            std::fprintf(stderr,"[progress] tokens=%d total=%d elapsed=%.4f\n",done,T,sec);
++            emitted53=done;
++        }
+         for (int ci = 0; ci < chunk; ++ci) {
+             active_tokens_.push_back(token_ids ? token_ids[done - chunk + ci] : -1);
+         }
+--- a/engine/src/nemochonk/nc_engine.hpp
++++ b/engine/src/nemochonk/nc_engine.hpp
+@@ -361,6 +361,8 @@
+ 
+     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
+     void reset_state();
++    void dual_switch(int flags, int chunk);
++    void dual_work(const char* label);
+ 
+     // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4).
+     bool save_prefix_checkpoint();
+--- a/engine/src/nemochonk/nc_kernels.cu
++++ b/engine/src/nemochonk/nc_kernels.cu
+@@ -5319,6 +5319,112 @@
+     }
+ }
+ 
++template <int TILE, bool SHORT>
++__global__ void __launch_bounds__(128, 6) k_mxfp4_w1_act_grouped_53(
++    const __nv_bfloat16* __restrict__ latent_in,
++    const GpuExpertGroup* __restrict__ groups,
++    const int32_t* __restrict__ group_tok_ids,
++    __nv_bfloat16* __restrict__ inter_out,
++    int inter_dim, int latent_dim, float clamp_scale, float inv_clamp) {
++
++    const GpuExpertGroup grp = groups[blockIdx.y];
++    const int sub_wid  = threadIdx.x >> 3;
++    const int sub_lane = threadIdx.x & 7;
++    const int row      = blockIdx.x * 16 + sub_wid;
++    const int cnt      = grp.count;
++
++    __shared__ int32_t s_toks[8];
++    if (threadIdx.x < cnt) s_toks[threadIdx.x] = group_tok_ids[grp.tok_offset + threadIdx.x];
++    __syncthreads();
++    if (row >= inter_dim) return;
++
++    const int n_blocks = latent_dim >> 5;
++    const uint4* wp = reinterpret_cast<const uint4*>(grp.w1_packed + (int64_t)row * (latent_dim >> 1));
++    const uint8_t* sp = grp.w1_scale + (int64_t)row * n_blocks;
++
++    // TUNE: 32-bit uint4 offset of each token's activation row, so the inner loop forms one 64-bit
++    // address per (token, block) and issues the four uint4 loads at immediate offsets.
++    int xoff_tok[TILE]={};
++    if constexpr (true) {
++        #pragma unroll
++        for (int m = 0; m < TILE; ++m) {
++            if (m < cnt) xoff_tok[m] = s_toks[m] * (latent_dim >> 3);  // uint4 units
++        }
++    }
++    const uint4* xbase = reinterpret_cast<const uint4*>(latent_in);
++
++    float acc[TILE]={};
++    for (int blk = sub_lane; blk < n_blocks; blk += 8) {
++        uint4 wv = __ldg(wp + blk);
++        float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
++        const uint32_t wwords[4] = {wv.x, wv.y, wv.z, wv.w};
++        #pragma unroll
++        for (int u = 0; u < 4; ++u) {
++            uint32_t p = wwords[u];
++#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
++            const uint32_t k0 = p & 0x7777u;
++            const uint32_t lo0 = nc_prmt_u32(0x40008000u, 0x4000c080u, k0);
++            uint32_t hi0 = nc_prmt_u32(0x40403f00u, 0x41414040u, k0);
++            hi0 |= (nc_prmt_u32(0x80808080u, 0x80808080u, p) << 1) & 0x80808080u;
++            const uint32_t p01 = __byte_perm(lo0, hi0, 0x5140u);
++            const uint32_t p23 = __byte_perm(lo0, hi0, 0x7362u);
++            const uint32_t n1 = p >> 16;
++            const uint32_t k1 = n1 & 0x7777u;
++            const uint32_t lo1 = nc_prmt_u32(0x40008000u, 0x4000c080u, k1);
++            uint32_t hi1 = nc_prmt_u32(0x40403f00u, 0x41414040u, k1);
++            hi1 |= (nc_prmt_u32(0x80808080u, 0x80808080u, n1) << 1) & 0x80808080u;
++            const uint32_t p45 = __byte_perm(lo1, hi1, 0x5140u);
++            const uint32_t p67 = __byte_perm(lo1, hi1, 0x7362u);
++            float w0 = __uint_as_float(p01 << 16)         * sc_half;
++            float w1 = __uint_as_float(p01 & 0xffff0000u) * sc_half;
++            float w2 = __uint_as_float(p23 << 16)         * sc_half;
++            float w3 = __uint_as_float(p23 & 0xffff0000u) * sc_half;
++            float w4 = __uint_as_float(p45 << 16)         * sc_half;
++            float w5 = __uint_as_float(p45 & 0xffff0000u) * sc_half;
++            float w6 = __uint_as_float(p67 << 16)         * sc_half;
++            float w7 = __uint_as_float(p67 & 0xffff0000u) * sc_half;
++#else
++            float w0 = d_e2m1_2x_reg(p)       * sc_half;
++            float w1 = d_e2m1_2x_reg(p >> 4)  * sc_half;
++            float w2 = d_e2m1_2x_reg(p >> 8)  * sc_half;
++            float w3 = d_e2m1_2x_reg(p >> 12) * sc_half;
++            float w4 = d_e2m1_2x_reg(p >> 16) * sc_half;
++            float w5 = d_e2m1_2x_reg(p >> 20) * sc_half;
++            float w6 = d_e2m1_2x_reg(p >> 24) * sc_half;
++            float w7 = d_e2m1_2x_reg(p >> 28) * sc_half;
++#endif
++            const int xoff = (blk << 2) + u;
++            #pragma unroll
++            for (int m = 0; m < TILE; ++m) {
++                uint4 xv;
++                if constexpr (true) {
++                    xv = __ldg(xbase + (xoff_tok[m] + xoff));
++                } else {
++                    xv = __ldg(reinterpret_cast<const uint4*>(latent_in + (int64_t)s_toks[m] * latent_dim) + xoff);
++                }
++                float2 x0 = nc_bf162_to_f32x2_dev(xv.x);
++                float2 x1 = nc_bf162_to_f32x2_dev(xv.y);
++                float2 x2 = nc_bf162_to_f32x2_dev(xv.z);
++                float2 x3 = nc_bf162_to_f32x2_dev(xv.w);
++                acc[m] = fmaf(w0, x0.x, fmaf(w1, x0.y, fmaf(w2, x1.x, fmaf(w3, x1.y,
++                         fmaf(w4, x2.x, fmaf(w5, x2.y, fmaf(w6, x3.x, fmaf(w7, x3.y, acc[m]))))))));
++            }
++        }
++    }
++    #pragma unroll
++    for (int m = 0; m < TILE; ++m) {
++        if (m >= cnt) break;
++        float s = acc[m];
++        s += __shfl_xor_sync(0xFFFFFFFFu, s, 4);
++        s += __shfl_xor_sync(0xFFFFFFFFu, s, 2);
++        s += __shfl_xor_sync(0xFFFFFFFFu, s, 1);
++        if (sub_lane == 0) {
++            inter_out[(int64_t)(grp.tok_offset + m) * inter_dim + row] =
++                nc_f32_to_bf16_dev(d_clamped_relu2(s, clamp_scale, inv_clamp));
++        }
++    }
++}
++
+ // int8 grouped W1 (STRATA_NC_MXFP4_INT8): the grouped 16-row x 8-lane shape over the caller-quantized
+ // q8 image of the latent input. A 32-weight block is one int32 dot scaled once by e8m0 * d (the 0.5 of
+ // the 2x LUT decode is folded into the final row value). The per-token uint4 offset is hoisted, like
+@@ -5496,6 +5602,105 @@
+     }
+ }
+ 
++template <int TILE, bool SHORT>
++__global__ void __launch_bounds__(128, 6) k_mxfp4_w2_accum_grouped_53(
++    const __nv_bfloat16* __restrict__ inter_in,
++    const GpuExpertGroup* __restrict__ groups,
++    const int32_t* __restrict__ group_tok_ids,
++    const float* __restrict__ group_weights,
++    float* __restrict__ latent_accum,
++    int latent_dim, int inter_dim) {
++
++    const GpuExpertGroup grp = groups[blockIdx.y];
++    const int wid  = threadIdx.x >> (SHORT?3:5);
++    const int lane = threadIdx.x & (SHORT?7:31);
++    const int row  = blockIdx.x * (SHORT?16:4) + wid;
++    const int cnt  = grp.count;
++    if (row >= latent_dim) return;
++
++    const int n_blocks = inter_dim >> 5;
++    const uint4* wp = reinterpret_cast<const uint4*>(grp.w2_packed + (int64_t)row * (inter_dim >> 1));
++    const uint8_t* sp = grp.w2_scale + (int64_t)row * n_blocks;
++
++    int xoff_tok[TILE]={};
++    if constexpr (true) {
++        #pragma unroll
++        for (int m = 0; m < TILE; ++m) {
++            if (m < cnt) xoff_tok[m] = (grp.tok_offset + m) * (inter_dim >> 3);  // uint4 units
++        }
++    }
++    const uint4* xbase = reinterpret_cast<const uint4*>(inter_in);
++
++    float acc[TILE]={};
++    for (int blk = lane; blk < n_blocks; blk += (SHORT?8:32)) {
++        uint4 wv = __ldg(wp + blk);
++        float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
++        const uint32_t wwords[4] = {wv.x, wv.y, wv.z, wv.w};
++        #pragma unroll
++        for (int u = 0; u < 4; ++u) {
++            uint32_t p = wwords[u];
++#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
++            const uint32_t k0 = p & 0x7777u;
++            const uint32_t lo0 = nc_prmt_u32(0x40008000u, 0x4000c080u, k0);
++            uint32_t hi0 = nc_prmt_u32(0x40403f00u, 0x41414040u, k0);
++            hi0 |= (nc_prmt_u32(0x80808080u, 0x80808080u, p) << 1) & 0x80808080u;
++            const uint32_t p01 = __byte_perm(lo0, hi0, 0x5140u);
++            const uint32_t p23 = __byte_perm(lo0, hi0, 0x7362u);
++            const uint32_t n1 = p >> 16;
++            const uint32_t k1 = n1 & 0x7777u;
++            const uint32_t lo1 = nc_prmt_u32(0x40008000u, 0x4000c080u, k1);
++            uint32_t hi1 = nc_prmt_u32(0x40403f00u, 0x41414040u, k1);
++            hi1 |= (nc_prmt_u32(0x80808080u, 0x80808080u, n1) << 1) & 0x80808080u;
++            const uint32_t p45 = __byte_perm(lo1, hi1, 0x5140u);
++            const uint32_t p67 = __byte_perm(lo1, hi1, 0x7362u);
++            float w0 = __uint_as_float(p01 << 16)         * sc_half;
++            float w1 = __uint_as_float(p01 & 0xffff0000u) * sc_half;
++            float w2 = __uint_as_float(p23 << 16)         * sc_half;
++            float w3 = __uint_as_float(p23 & 0xffff0000u) * sc_half;
++            float w4 = __uint_as_float(p45 << 16)         * sc_half;
++            float w5 = __uint_as_float(p45 & 0xffff0000u) * sc_half;
++            float w6 = __uint_as_float(p67 << 16)         * sc_half;
++            float w7 = __uint_as_float(p67 & 0xffff0000u) * sc_half;
++#else
++            float w0 = d_e2m1_2x_reg(p)       * sc_half;
++            float w1 = d_e2m1_2x_reg(p >> 4)  * sc_half;
++            float w2 = d_e2m1_2x_reg(p >> 8)  * sc_half;
++            float w3 = d_e2m1_2x_reg(p >> 12) * sc_half;
++            float w4 = d_e2m1_2x_reg(p >> 16) * sc_half;
++            float w5 = d_e2m1_2x_reg(p >> 20) * sc_half;
++            float w6 = d_e2m1_2x_reg(p >> 24) * sc_half;
++            float w7 = d_e2m1_2x_reg(p >> 28) * sc_half;
++#endif
++            const int xoff = (blk << 2) + u;
++            #pragma unroll
++            for (int m = 0; m < TILE; ++m) {
++                uint4 xv;
++                if constexpr (true) {
++                    xv = __ldg(xbase + (xoff_tok[m] + xoff));
++                } else {
++                    xv = __ldg(reinterpret_cast<const uint4*>(inter_in + (int64_t)(grp.tok_offset + m) * inter_dim) + xoff);
++                }
++                float2 x0 = nc_bf162_to_f32x2_dev(xv.x);
++                float2 x1 = nc_bf162_to_f32x2_dev(xv.y);
++                float2 x2 = nc_bf162_to_f32x2_dev(xv.z);
++                float2 x3 = nc_bf162_to_f32x2_dev(xv.w);
++                acc[m] = fmaf(w0, x0.x, fmaf(w1, x0.y, fmaf(w2, x1.x, fmaf(w3, x1.y,
++                         fmaf(w4, x2.x, fmaf(w5, x2.y, fmaf(w6, x3.x, fmaf(w7, x3.y, acc[m]))))))));
++            }
++        }
++    }
++    #pragma unroll
++    for (int m = 0; m < TILE; ++m) {
++        if (m >= cnt) break;
++        float s=acc[m];if constexpr (SHORT){s+=__shfl_xor_sync(0xffffffff,s,4);s+=__shfl_xor_sync(0xffffffff,s,2);s+=__shfl_xor_sync(0xffffffff,s,1);}else{s=warp_reduce_sum(s);}
++        if (lane == 0) {
++            int tok = group_tok_ids[grp.tok_offset + m];
++            float wt = group_weights[grp.tok_offset + m];
++            atomicAdd(&latent_accum[(int64_t)tok * latent_dim + row], s * wt);
++        }
++    }
++}
++
+ // int8 grouped W2 (STRATA_NC_MXFP4_INT8): the grouped 4-row x 32-lane shape over the caller-quantized
+ // q8 image of the W1 output. Each lane owns one 32-weight uint4 block per row, so the int32 dot is
+ // scaled once by e8m0 * d and reduced across the warp; the 0.5 of the 2x LUT decode is applied with
+@@ -5559,6 +5764,73 @@
+     for (int m = 0; m < 8; ++m) {
+         if (m >= cnt) break;
+         float s = warp_reduce_sum(acc[m]);
++        if (lane == 0) {
++            int tok = group_tok_ids[grp.tok_offset + m];
++            float wt = group_weights[grp.tok_offset + m];
++            atomicAdd(&latent_accum[(int64_t)tok * latent_dim + row], 0.5f * s * wt);
++        }
++    }
++}
++
++template <int OCC, bool TWO>
++__global__ void __launch_bounds__(128, OCC) k_mxfp4_w2_accum_grouped_i8x8(
++    const uint8_t* __restrict__ inter_q8,
++    const uint8_t* __restrict__ inter_res,
++    const GpuExpertGroup* __restrict__ groups,
++    const int32_t* __restrict__ group_tok_ids,
++    const float* __restrict__ group_weights,
++    float* __restrict__ latent_accum,
++    int latent_dim, int inter_dim, size_t int_cs) {
++
++    const GpuExpertGroup grp = groups[blockIdx.y];
++    const int wid  = threadIdx.x >> 3;
++    const int lane = threadIdx.x & 7;
++    const int row  = blockIdx.x * 16 + wid;
++    const int cnt  = grp.count;
++    if (row >= latent_dim) return;
++
++    const int n_blocks = inter_dim >> 5;
++    const uint4* wp = reinterpret_cast<const uint4*>(grp.w2_packed + (int64_t)row * (inter_dim >> 1));
++    const uint8_t* sp = grp.w2_scale + (int64_t)row * n_blocks;
++
++    int xoff_tok[8];
++    #pragma unroll
++    for (int m = 0; m < 8; ++m) {
++        if (m < cnt) xoff_tok[m] = (grp.tok_offset + m) * (int)(int_cs >> 4);  // uint4 units
++    }
++    const uint4* xqbase = reinterpret_cast<const uint4*>(inter_q8);
++    const uint4* xrbase = reinterpret_cast<const uint4*>(inter_res);
++    const float* xdbase = reinterpret_cast<const float*>(inter_q8);
++
++    float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
++    for (int blk = lane; blk < n_blocks; blk += 8) {
++        const uint4 wv = __ldg(wp + blk);
++        const float se = d_e8m0_to_f32(__ldg(sp + blk));
++        #pragma unroll
++        for (int m = 0; m < 8; ++m) {
++            if (m >= cnt) break;
++            const int xo = xoff_tok[m] + (blk << 1);
++            int r, r2;
++            if constexpr (TWO) {
++                nc_mxfp4_i8_block2(wv, xqbase + xo, xrbase + xo, r, r2);
++            } else {
++                const uint4 x0 = __ldg(xqbase + xo);
++                const uint4 x1 = __ldg(xqbase + xo + 1);
++                r = nc_mxfp4_i8_word(wv.x, x0.x, x0.y);
++                r += nc_mxfp4_i8_word(wv.y, x0.z, x0.w);
++                r += nc_mxfp4_i8_word(wv.z, x1.x, x1.y);
++                r += nc_mxfp4_i8_word(wv.w, x1.z, x1.w);
++                r2 = 0;
++            }
++            const float s = se * __ldg(xdbase + (xoff_tok[m] << 2) + (inter_dim >> 2) + blk);
++            acc[m] = fmaf((float)r, s, acc[m]);
++            if constexpr (TWO) acc[m] = fmaf((float)r2, s * (1.0f / 128.0f), acc[m]);
++        }
++    }
++    #pragma unroll
++    for (int m = 0; m < 8; ++m) {
++        if (m >= cnt) break;
++        float s=acc[m];s+=__shfl_xor_sync(0xffffffff,s,4);s+=__shfl_xor_sync(0xffffffff,s,2);s+=__shfl_xor_sync(0xffffffff,s,1);
+         if (lane == 0) {
+             int tok = group_tok_ids[grp.tok_offset + m];
+             float wt = group_weights[grp.tok_offset + m];
+@@ -6266,6 +6538,81 @@
+ #endif
+ }
+ 
++
++static int mac53=std::getenv("STRATA_NC_EXP53")?std::atoi(std::getenv("STRATA_NC_EXP53")):0;
++void nc_set_mac53(int f){mac53=f;}
++// Decode the MXFP4 block once per output row and reuse the eight signed
++// words over the group's Q8 activations. Keep the existing shuffle order.
++template<bool Down,int N,int OCC>
++__global__ void __launch_bounds__(128,OCC) mac53kernel(
++    const uint8_t* __restrict__ q, const GpuExpertGroup* __restrict__ groups,
++    const int* __restrict__ ids,const float* __restrict__ coeff,
++    __nv_bfloat16* __restrict__ hidden,float* __restrict__ out,float clamp,float inv){
++#if defined(__CUDA_ARCH__) && !defined(STRATA_USE_HIP)
++    constexpr int K=Down?1024:768;
++    constexpr int nb=K/32, stride=K+8*nb;
++    const int lane=threadIdx.x & 7;
++    const int row=blockIdx.x*16+(threadIdx.x>>3);
++    const auto g=groups[blockIdx.y];
++    const uint4* w=reinterpret_cast<const uint4*>(Down?g.w2_packed:g.w1_packed)+row*nb;
++    const uint8_t* sc=(Down?g.w2_scale:g.w1_scale)+row*nb;
++    __shared__ int tok[N];
++    if(threadIdx.x<g.count)tok[threadIdx.x]=ids[g.tok_offset+threadIdx.x];
++    __syncthreads();
++    float sum[N]={};
++    #pragma unroll 1
++    for(int b=lane;b<nb;b+=8){
++        const uint4 v=__ldg(w+b);
++        const float scale=d_e8m0_to_f32(__ldg(sc+b));
++        const unsigned ns[4]={v.x,v.y,v.z,v.w};
++        int pack[8];
++        #pragma unroll
++        for(int i=0;i<4;++i){
++            unsigned a=ns[i],k=a&0x77777777u;
++            #pragma unroll
++            for(int j=0;j<2;++j){
++                unsigned sel=k>>(16*j);
++                unsigned m=nc_prmt_u32(a<<4,a,j?0xFBEAu:0xD9C8u);
++                pack[i*2+j]=(int)nc_i8_sel(nc_prmt_u32(0x03020100u,0x0C080604u,sel),nc_prmt_u32(0xFDFEFF00u,0xF4F8FAFCu,sel),m);
++            }
++        }
++        #pragma unroll
++        for(int i=0;i<N;++i){
++            if(i>=g.count)break;
++            const auto* x=q+(Down?(g.tok_offset+i):tok[i])*stride;
++            const uint4* a=reinterpret_cast<const uint4*>(x)+b*2;
++            const uint4 v0=__ldg(a),v1=__ldg(a+1);
++            const int w0=STRATA_DP4A(pack[0],(int)v0.x,0),w1=STRATA_DP4A(pack[1],(int)v0.y,0);
++            const int w2=STRATA_DP4A(pack[2],(int)v0.z,0),w3=STRATA_DP4A(pack[3],(int)v0.w,0);
++            const int w4=STRATA_DP4A(pack[4],(int)v1.x,0),w5=STRATA_DP4A(pack[5],(int)v1.y,0);
++            const int w6=STRATA_DP4A(pack[6],(int)v1.z,0),w7=STRATA_DP4A(pack[7],(int)v1.w,0);
++            const float d=scale*__ldg(reinterpret_cast<const float*>(x+K)+b);
++            sum[i]=fmaf(float(w0+w1+w2+w3+w4+w5+w6+w7),d,sum[i]);
++        }
++    }
++    #pragma unroll
++    for(int i=0;i<N;++i){
++        if(i>=g.count)break;
++        float y=sum[i];
++        y+=__shfl_xor_sync(0xffffffff,y,4);y+=__shfl_xor_sync(0xffffffff,y,2);y+=__shfl_xor_sync(0xffffffff,y,1);
++        if(!lane){
++            int z=g.tok_offset+i;
++            if constexpr (Down)atomicAdd(out+tok[i]*768+row,0.5f*y*coeff[z]);
++            else hidden[z*1024+row]=nc_f32_to_bf16_dev(d_clamped_relu2(0.5f*y,clamp,inv));
++        }
++    }
++#endif
++}
++template<bool Down> static void mac53run(const uint8_t* q,const GpuExpertGroup* g,int ng,const int* ids,const float* c,
++                       __nv_bfloat16* h,float* out,float clamp,int max_tokens,cudaStream_t stream){
++    dim3 grid(Down?48:64,ng);
++    if(max_tokens>12)mac53kernel<Down,16,4><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp);
++    else if(max_tokens>8)mac53kernel<Down,12,5><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp);
++    else if(mac53&32)mac53kernel<Down,8,8><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp);
++    else mac53kernel<Down,8,4><<<grid,128,0,stream>>>(q,g,ids,c,h,out,clamp,1.f/clamp);
++}
++static int group53 = std::getenv("STRATA_NC_TILE53")?std::atoi(std::getenv("STRATA_NC_TILE53")):0;
++void nc_set_tile53(int t){group53=t;}
+ void nc_mxfp4_experts_gpu_grouped(
+     const __nv_bfloat16* latent_in,
+     const GpuExpertGroup* d_groups, int n_groups,
+@@ -6291,6 +6638,15 @@
+     // fp16tc: use_tc is decided by the caller (the engine passes nc_fp16_tc_active_on for the device it
+     // launches on), never by an implicit device check here: the SIMT kernels hold only 8 tokens per
+     // group, so a larger group must be routed to the TC kernel explicitly.
++    const bool fixed53=!use_tc && inter_dim==1024 && latent_dim==768 && mxfp4_path==NcMxfp4Path::Int8 &&
++        latent_q8 && inter_q8 && !latent_res && !inter_res && n_tokens>0 && total_tasks>0 && max_group_tokens<=16;
++    if(fixed53 && (mac53&24)==24){
++        nc_quant_bf16_to_act_img(latent_in,latent_q8,n_tokens,768,stream);
++        mac53run<false>(latent_q8,d_groups,n_groups,d_group_tok_ids,d_group_weights,inter_scratch,latent_accum,clamp_scale,max_group_tokens,stream);
++        nc_quant_bf16_to_act_img(inter_scratch,inter_q8,total_tasks,1024,stream);
++        mac53run<true>(inter_q8,d_groups,n_groups,d_group_tok_ids,d_group_weights,inter_scratch,latent_accum,clamp_scale,max_group_tokens,stream);
++        return;
++    }
+     if (!use_tc && max_group_tokens > 8) {
+         std::fprintf(stderr,
+                      "[nc] FATAL: grouped MXFP4 launch has a %d-token expert group but the TC kernels are not selected (SIMT holds 8)\n",
+@@ -6311,7 +6667,15 @@
+             latent_dim, inter_dim);
+         return;
+     }
++    // Flags apply only to the fixed local 1024-by-768 quarters, never the Quadro.
++    const int tile53=(inter_dim==1024 && latent_dim==768 && max_group_tokens<=8)?group53:0;
+     auto launch_w1_bf16 = [&]() {
++        if(tile53&2){
++            dim3 gg(64,n_groups);
++            if(max_group_tokens<=4)k_mxfp4_w1_act_grouped_53<4,false><<<gg,128,0,stream>>>(latent_in,d_groups,d_group_tok_ids,inter_scratch,inter_dim,latent_dim,clamp_scale,1.f/clamp_scale);
++            else k_mxfp4_w1_act_grouped_53<8,false><<<gg,128,0,stream>>>(latent_in,d_groups,d_group_tok_ids,inter_scratch,inter_dim,latent_dim,clamp_scale,1.f/clamp_scale);
++            return;
++        }
+         dim3 g1((inter_dim + 15) / 16, n_groups);
+         if (nc_mxfp4_tune_active()) {
+             k_mxfp4_w1_act_grouped<true><<<g1, 128, 0, stream>>>(
+@@ -6324,6 +6688,12 @@
+         }
+     };
+     auto launch_w2_bf16 = [&]() {
++        if(tile53&1){
++            dim3 gg(48,n_groups);
++            if(max_group_tokens<=4)k_mxfp4_w2_accum_grouped_53<4,true><<<gg,128,0,stream>>>(inter_scratch,d_groups,d_group_tok_ids,d_group_weights,latent_accum,latent_dim,inter_dim);
++            else k_mxfp4_w2_accum_grouped_53<8,true><<<gg,128,0,stream>>>(inter_scratch,d_groups,d_group_tok_ids,d_group_weights,latent_accum,latent_dim,inter_dim);
++            return;
++        }
+         dim3 g2((latent_dim + 3) / 4, n_groups);
+         if (nc_mxfp4_tune_active()) {
+             k_mxfp4_w2_accum_grouped<true><<<g2, 128, 0, stream>>>(
+@@ -6340,8 +6710,8 @@
+     // Each stage switches independently on its q8 scratch, so a caller that only wants W2 int8
+     // can leave latent_q8 null (and vice versa); without any scratch nothing changes.
+     if (nc_mxfp4_int8_active() && (latent_dim & 31) == 0 && (inter_dim & 31) == 0) {
+-        const bool w1i8 = latent_q8 != nullptr && n_tokens > 0;
+-        const bool w2i8 = inter_q8 != nullptr && total_tasks > 0;
++        const bool w1i8 = latent_q8 != nullptr && n_tokens > 0 && !(tile53&8);
++        const bool w2i8 = inter_q8 != nullptr && total_tasks > 0 && !(tile53&16);
+         if (w1i8 || w2i8) {
+             const size_t lat_cs = nc_act_img_col_bytes(latent_dim);
+             const size_t int_cs = nc_act_img_col_bytes(inter_dim);
+@@ -6354,7 +6724,8 @@
+                         inter_dim, latent_dim, lat_cs, clamp_scale, 1.0f / clamp_scale);
+                 } else {
+                     nc_quant_bf16_to_act_img(latent_in, latent_q8, n_tokens, latent_dim, stream);
+-                    k_mxfp4_w1_act_grouped_i8<10, false><<<g1, 128, 0, stream>>>(
++                    if(fixed53 && (mac53&8))mac53run<false>(latent_q8,d_groups,n_groups,d_group_tok_ids,d_group_weights,inter_scratch,latent_accum,clamp_scale,max_group_tokens,stream);
++                    else k_mxfp4_w1_act_grouped_i8<10, false><<<g1, 128, 0, stream>>>(
+                         latent_q8, nullptr, d_groups, d_group_tok_ids, inter_scratch,
+                         inter_dim, latent_dim, lat_cs, clamp_scale, 1.0f / clamp_scale);
+                 }
+@@ -6370,7 +6741,12 @@
+                         latent_dim, inter_dim, int_cs);
+                 } else {
+                     nc_quant_bf16_to_act_img(inter_scratch, inter_q8, total_tasks, inter_dim, stream);
+-                    k_mxfp4_w2_accum_grouped_i8<10, false><<<g2, 128, 0, stream>>>(
++                    if(fixed53 && (mac53&16))mac53run<true>(inter_q8,d_groups,n_groups,d_group_tok_ids,d_group_weights,inter_scratch,latent_accum,clamp_scale,max_group_tokens,stream);
++                    else if(tile53&4){
++                        dim3 short_grid(48,n_groups);
++                        k_mxfp4_w2_accum_grouped_i8x8<8,false><<<short_grid,128,0,stream>>>(
++                            inter_q8, nullptr, d_groups, d_group_tok_ids,d_group_weights,latent_accum,latent_dim,inter_dim,int_cs);
++                    }else k_mxfp4_w2_accum_grouped_i8<10, false><<<g2, 128, 0, stream>>>(
+                         inter_q8, nullptr, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+                         latent_dim, inter_dim, int_cs);
+                 }
+--- a/engine/src/nemochonk/nc_main.cpp
++++ b/engine/src/nemochonk/nc_main.cpp
+@@ -1002,6 +1002,12 @@
+ 
+     if (do_bench) {
+         auto pp_lens = parse_csv_ints(pp_csv);
++        const char* sweep=std::getenv("STRATA_NC_M10_SWEEP");
++        auto masks=parse_csv_ints(sweep?sweep:"-1");
++        if (masks.empty()) masks.push_back(-1);
++        int trial=0;
++        const auto chunks=parse_csv_ints(std::getenv("STRATA_NC_TRIAL_CHUNKS")?std::getenv("STRATA_NC_TRIAL_CHUNKS"):"0");
++        const auto depths=parse_csv_ints(std::getenv("STRATA_NC_TRIAL_DEPTH")?std::getenv("STRATA_NC_TRIAL_DEPTH"):"-1");
+         std::printf("\n| Mode | GPUs | Prompt (tok) | Gen (tok) | pp (tok/s) | tg (tok/s) | VRAM Hit%% | Promotes |\n");
+         std::printf("|---|---:|---:|---:|---:|---:|---:|---:|\n");
+ 
+@@ -1020,11 +1026,30 @@
+         if (unit.empty()) unit = {1500, 1600, 1700, 1800};
+         std::vector<int> tail = tok.encode_plain(
+             "Summarize the architecture and write a concise Python implementation of binary search.");
+-        auto make_prompt = [&](int pp_n) {
++        auto make_prompt = [&](int pp_n, bool fresh) {
+             std::vector<int> pr;
+             pr.reserve((size_t)pp_n + 64);
+             pr.push_back(TekkenTokenizer::ID_BOS);
+             pr.push_back(TekkenTokenizer::ID_INST);
++            if (fresh) {
++                std::string report="Review these field notes. ";
++                for(int j=1; j<=pp_n/24+2; ++j) {
++                    const char* material[]={"brass","ash","leather","oak","iron","bronze","copper"};
++                    const char* item[]={"shoulder guard","short bow","spear","axe","buckler","sword","longbow","hammer","helmet"};
++                    const char* scene[]={"lit by a torch indoors","in a shaded courtyard","in front of dark trees","near white limestone","against the noon sky"};
++                    report+=" Sample "+std::to_string(1031+j*17)+" shows a "+material[j%7]+" "+item[(j*5)%9]+" "+scene[(j*3)%5]+". At "+std::to_string(6+(j*7)%41)+" metres the silhouette takes up "+std::to_string(9+(j*11)%53)+" pixels. ";
++                    if(j%3==0)report+="The border blends with the grip. Check contrast and preserve the blade tip. ";
++                    if(j%4==0)report+="Measurements changed by "+std::to_string((j*13)%79)+" percent after retessellation. ";
++                }
++                auto notes=tok.encode_plain(report);
++                auto query=tok.encode_plain("Which details are at risk of disappearing? Suggest a clear test plan in five short steps.");
++                pr.insert(pr.end(),notes.begin(),notes.end());
++                pr.resize((size_t)std::max(2,pp_n-(int)query.size()-1));
++                pr.insert(pr.end(),query.begin(),query.end());
++                pr.push_back(TekkenTokenizer::ID_INST_END);
++                pr.resize(pp_n);
++                return pr;
++            }
+             while ((int)pr.size() + (int)tail.size() + 1 < pp_n) {
+                 pr.insert(pr.end(), unit.begin(), unit.end());
+             }
+@@ -1040,8 +1065,19 @@
+                 std::fprintf(stderr, "[bench] skipping pp=%d + tg=%d > ctx=%d\n", pp_n, bench_tg, opts.max_ctx);
+                 continue;
+             }
+-            auto cur_prompt = make_prompt(pp_n);
++            auto original = make_prompt(pp_n,false);
++            auto heldout = make_prompt(pp_n,true);
+             for (int rep = 0; rep < bench_repeats; ++rep) {
++                const int mask=masks[trial++%masks.size()];
++                std::fprintf(stderr,"[trial] pp=%d rep=%d flags=%d\n",pp_n,rep,mask);
++                const int ch=chunks.empty()?0:chunks[(trial-1)%chunks.size()];
++                const int dep=depths.empty()?-1:depths[(trial-1)%depths.size()];
++                const bool use_mtp=opts.load_mtp && dep!=0;
++                const bool fresh=mask>=0 && (mask&256);
++                auto& cur_prompt=fresh ? heldout : original;
++                std::fprintf(stderr,"[case] fresh=%d chunk=%d depth=%d\n",int(fresh),ch>0?ch:opts.max_chunk,use_mtp?(dep>0?dep:opts.mtp_depth):0);
++                eng.dual_switch(mask,ch);
++                uint64_t hash=14695981039346656037ull;
+                 eng.reset_state();
+                 eng.reset_stats();
+                 int next_id = 0;
+@@ -1055,13 +1091,15 @@
+                 double pp_tps = (double)pp_n / pp_s;
+ 
+                 eng.reset_stats();
++                eng.dual_work("pp");
+                 auto tg0 = std::chrono::steady_clock::now();
+                 int generated = 0;
+                 while (generated < bench_tg) {
++                    hash=(hash^(uint64_t)next_id)*1099511628211ull;
+                     if (next_id == TekkenTokenizer::ID_EOS) next_id = 1500 + (generated % 5000);
+-                    if (opts.load_mtp || opts.lookup_min_match > 0) {
++                    if (use_mtp || opts.lookup_min_match > 0) {
+                         std::vector<int> step_toks;
+-                        if (!eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)) {
++                        if (!eng.step_mtp_greedy(next_id, dep>0 ? dep:opts.mtp_depth, step_toks, err)) {
+                             std::fprintf(stderr, "BENCH ERROR (mtp): %s\n", err.c_str());
+                             return 1;
+                         }
+@@ -1078,12 +1116,14 @@
+                 auto tg1 = std::chrono::steady_clock::now();
+                 double tg_s = std::chrono::duration<double>(tg1 - tg0).count();
+                 double tg_tps = (double)generated / tg_s;
++                eng.dual_work("tg");
++                std::fprintf(stderr,"[trajectory] %016llx\n",(unsigned long long)hash);
+ 
+                 const auto& st = eng.stats();
+                 double hit_pct = st.total_expert_lookups > 0
+                     ? (100.0 * (double)(st.vram_expert_hits + st.peer_expert_hits) / (double)st.total_expert_lookups) : 0.0;
+-                const char* mode_lbl = (opts.load_mtp && opts.lookup_min_match > 0) ? "MTP+Lookup"
+-                                     : (opts.load_mtp ? "MTP" : (opts.lookup_min_match > 0 ? "Lookup" : "Base"));
++                const char* mode_lbl = (use_mtp && opts.lookup_min_match > 0) ? "MTP+Lookup"
++                                     : (use_mtp ? "MTP" : (opts.lookup_min_match > 0 ? "Lookup" : "Base"));
+                 std::printf("| %s | %d | %d | %d | %.2f | %.2f | %.1f%% | %llu |\n",
+                             mode_lbl,
+                             eng.placement().num_gpus, pp_n, generated, pp_tps, tg_tps, hit_pct,
+@@ -1107,9 +1147,12 @@
+                 std::fflush(stdout);
+             }
+         }
+-        return 0;
+-    }
+-
++        if(chat_msg.empty())return 0;
++        eng.reset_state(); eng.reset_stats();
++    }
++
++    auto answer53=[&](int job53)->int{
++    if(job53>0)eng.dual_work("clear");
+     // Build prompt token IDs
+     std::vector<int> prompt_ids;
+     if (!ids_csv.empty()) {
+@@ -1143,10 +1186,55 @@
+         }
+         std::vector<uint16_t> img_bf16;
+         int img_toks = 0;
++        if (job53==1 && std::getenv("STRATA_NC_PROBE53")){
++            std::vector<uint16_t> gold;
++            std::string saved=std::getenv("STRATA_NC_VISION75")?std::getenv("STRATA_NC_VISION75"):"0";
++            for(int mode:{1,31,287,799}){
++                setenv("STRATA_NC_VISION75",std::to_string(mode).c_str(),1);
++                auto a=std::chrono::steady_clock::now();
++                int n=0;std::vector<uint16_t> probe;
++                if(!eng.encode_image_file(image_path,probe,n,err)){std::fprintf(stderr,"VISION CHECK: %s\n",err.c_str());return 1;}
++                double ts=std::chrono::duration<double>(std::chrono::steady_clock::now()-a).count();
++                if(mode==1)gold=probe;
++                if(gold.size()!=probe.size()||probe.empty())return 1;
++                double s=0,d=0,ma=0;int neq=0;
++                for(size_t j=0;j<gold.size();j++){
++                    auto cv=[](uint16_t x){uint32_t u=(uint32_t)x<<16;float y;std::memcpy(&y,&u,4);return y;};
++                    double x=cv(gold[j]),y=cv(probe[j]);s+=x*x;d+=(y-x)*(y-x);ma=std::max(ma,std::abs(y-x));neq+=x!=y;
++                }
++                double rel=std::sqrt(d/s);
++                std::fprintf(stderr,"[compare] path=mode%d tokens=%d time=%.5f rel=%.9g max=%.9g changed=%d/%zu\n",mode,n,ts,rel,ma,neq,probe.size());
++                if(!std::isfinite(rel)||rel>0.05)return 1;
++            }
++            setenv("STRATA_NC_VISION75",saved.c_str(),1);
++            t_pp0=std::chrono::steady_clock::now();
++        }
++        if (std::getenv("STRATA_NC_VISION_CHECK")){
++            std::vector<uint16_t> gold;
++            for(int it=0;it<3;it++){
++                setenv("STRATA_NC_VISION75",it==1?"0":"1",1);
++                auto a=std::chrono::steady_clock::now();
++                int n=0;std::vector<uint16_t> probe;
++                if(!eng.encode_image_file(image_path,probe,n,err)){std::fprintf(stderr,"VISION CHECK: %s\n",err.c_str());return 1;}
++                double ts=std::chrono::duration<double>(std::chrono::steady_clock::now()-a).count();
++                if(!it)gold=probe;
++                if(gold.size()!=probe.size()||probe.empty())return 1;
++                double s=0,d=0,ma=0;int neq=0;
++                for(size_t j=0;j<gold.size();j++){
++                    auto cv=[](uint16_t x){uint32_t u=(uint32_t)x<<16;float y;std::memcpy(&y,&u,4);return y;};
++                    double x=cv(gold[j]),y=cv(probe[j]);s+=x*x;d+=(y-x)*(y-x);ma=std::max(ma,std::abs(y-x));neq+=x!=y;
++                }
++                double rel=std::sqrt(d/s);
++                std::fprintf(stderr,"[compare] path=%s tokens=%d time=%.5f rel=%.9g max=%.9g changed=%d/%zu\n",it==1?"reference":"cuda75",n,ts,rel,ma,neq,probe.size());
++                if(!std::isfinite(rel)||rel>0.01)return 1;
++            }
++            t_pp0=std::chrono::steady_clock::now();
++        }
+         if (!eng.encode_image_file(image_path, img_bf16, img_toks, err)) {
+             std::fprintf(stderr, "ERROR encoding image: %s\n", err.c_str());
+             return 1;
+         }
++        std::fprintf(stderr,"[vision] encoded tokens=%d seconds=%.5f\n",img_toks,std::chrono::duration<double>(std::chrono::steady_clock::now()-t_pp0).count());
+         // Inject image embeddings right after [INST] (or BOS if --prompt)
+         int split_idx = 1;
+         for (size_t i = 0; i < prompt_ids.size(); ++i) {
+@@ -1265,5 +1353,39 @@
+         std::fprintf(stderr, "[nc] Elastic VMM: borrowed=%llu chunks, returned=%llu chunks\n",
+                      (unsigned long long)st.elastic_borrows, (unsigned long long)st.elastic_returns);
+     }
++    if(job53>0){
++        eng.dual_work("job");
++        std::ofstream dest("answer-"+std::to_string(job53)+".txt",std::ios::binary);
++        for(auto t:gen_ids)if(t!=TekkenTokenizer::ID_EOS)dest<<tok.decode_token(t,false);
++        if(!dest)return 1;
++    }
+     return 0;
++    };
++    if(const char* path=std::getenv("STRATA_NC_BATCH53")){
++        std::ifstream jobs(path);std::string row;
++        int id=0;
++        if(!jobs)return 2;
++        while(std::getline(jobs,row)){
++            ++id;
++            size_t pos=row.find('\t');
++            if(pos==std::string::npos)return 2;
++            image_path=row.substr(pos+1);gen_n=std::stoi(row.substr(0,pos));
++            std::istringstream meta53(row.substr(0,pos));
++            int budget,flag53,vision53,ch53;
++            if(meta53>>budget>>flag53>>vision53>>ch53){
++                if(flag53>=0)eng.dual_switch(flag53,ch53);
++                if(vision53>=0)setenv("STRATA_NC_VISION75",std::to_string(vision53).c_str(),1);
++                std::fprintf(stderr,"[settings] flags=%d image_mode=%d chunk=%d\n",flag53,vision53,ch53);
++            }
++            std::ifstream msg("question-"+std::to_string(id)+".txt");
++            if(!msg)return 2;
++            chat_msg.assign(std::istreambuf_iterator<char>(msg),std::istreambuf_iterator<char>());
++            eng.reset_state(); eng.reset_stats();
++            std::fprintf(stderr,"[job] id=%d image=%d max=%d\n",id,int(!image_path.empty()),gen_n);
++            int code=answer53(id);if(code)return code;
++            std::fprintf(stderr,"[job] done=%d\n",id);
++        }
++        return id>0?0:2;
++    }
++    return answer53(0);
+ }
+--- a/engine/src/nemochonk/nc_mmproj.hpp
++++ b/engine/src/nemochonk/nc_mmproj.hpp
+@@ -45,6 +45,92 @@
+ namespace strata::nemochonk {
+ 
+ #ifdef __CUDACC__
++
++// Optional SM75 projector. The standard branch below is retained for comparisons.
++__global__ void v53_round(const float *in,__half *out,int n,float mul){
++    int i=blockIdx.x*blockDim.x+threadIdx.x;
++    if(i<n)out[i]=__float2half_rn(in[i]*mul);
++}
++__global__ void v53_unpack(const __half *in,float *out,int n){
++    int i=blockIdx.x*blockDim.x+threadIdx.x;
++    if(i<n)out[i]=__half2float(in[i]);
++}
++__global__ void v53_norm(const float* x,const float* w,float *y,int d,float eps){
++    __shared__ double a[256];
++    int t=threadIdx.x,i=blockIdx.x*d;
++    double v=0;
++    for(int j=t;j<d;j+=256)v+=(double)x[i+j]*x[i+j];
++    a[t]=v;__syncthreads();
++    for(int s=128;s;s/=2){if(t<s)a[t]+=a[t+s];__syncthreads();}
++    float inv=1.f/sqrtf(float(a[0]/d)+eps);
++    for(int j=t;j<d;j+=256)y[i+j]=x[i+j]*inv*w[j];
++}
++__global__ void v53_layout(const float* a,float* b,int n,int d,int h,const float* co,const float* si,bool back){
++    int j=2*(blockIdx.x*blockDim.x+threadIdx.x);
++    if(j>=n*d*h)return;
++    int tok=j/(d*h),c=j%d,i=((j/d)%h*n+tok)*d+c;
++    if(back){b[j]=a[i];b[j+1]=a[i+1];return;}
++    const float x=a[j],y=a[j+1];
++    if(!co){b[i]=x;b[i+1]=y;return;}
++    float cs=co[tok*d+c],sn=si[tok*d+c];
++    b[i]=x*cs-y*sn;b[i+1]=x*sn+y*cs;
++}
++__global__ void v53_mix(float* a,const float* b,int n,bool act){
++    int j=blockIdx.x*blockDim.x+threadIdx.x;
++    if(j<n)a[j]=act?(a[j]/(1.f+expf(-a[j])))*b[j]:a[j]+b[j];
++}
++
++__global__ void v53_dot(const float *x,const float *w,float *out,int rows,int cols,int k){
++    int i=(blockIdx.x*blockDim.x+threadIdx.x)/32,t=threadIdx.x%32;
++    if(i>=rows*cols)return;
++    double sum=0;
++    for(int j=t;j<k;j+=32)sum+=(double)x[(i/cols)*k+j]*w[(i%cols)*k+j];
++    for(int s=16;s;s/=2)sum+=__shfl_down_sync(0xffffffff,sum,s);
++    if(!t)out[i]=(float)sum;
++}
++__global__ void v53sm(float* __restrict__ scores, int N, float scale) {
++    const int row = blockIdx.x;
++    float* r = scores + (int64_t)row * N;
++    float reg[8];
++    float mx = -1e30f;
++    for (int j = threadIdx.x; j < N; j += blockDim.x) {
++        float v = r[j] * scale;
++        reg[j>>8]=v;
++        if (v > mx) mx = v;
++    }
++    __shared__ float s_red[32];
++    const int lane = threadIdx.x & 31;
++    const int wid  = threadIdx.x >> 5;
++    for (int off = 16; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xFFFFFFFFu, mx, off));
++    if (lane == 0) s_red[wid] = mx;
++    __syncthreads();
++    if (wid == 0) {
++        float v = (threadIdx.x < (blockDim.x >> 5)) ? s_red[threadIdx.x] : -1e30f;
++        for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, __shfl_xor_sync(0xFFFFFFFFu, v, off));
++        s_red[0] = v;
++    }
++    __syncthreads();
++    const float row_max = s_red[0];
++    __syncthreads();  // all threads must read row_max before s_red is reused for the sum
++
++    float sum_e = 0.0f;
++    for (int j = threadIdx.x; j < N; j += blockDim.x) {
++        float e = __expf(reg[j>>8] - row_max);
++        reg[j>>8]=e;
++        sum_e += e;
++    }
++    for (int off = 16; off > 0; off >>= 1) sum_e += __shfl_xor_sync(0xFFFFFFFFu, sum_e, off);
++    if (lane == 0) s_red[wid] = sum_e;
++    __syncthreads();
++    if (wid == 0) {
++        float v = (threadIdx.x < (blockDim.x >> 5)) ? s_red[threadIdx.x] : 0.0f;
++        for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xFFFFFFFFu, v, off);
++        s_red[0] = v;
++    }
++    __syncthreads();
++    const float inv_sum = 1.0f / fmaxf(s_red[0], 1e-12f);
++    for (int j = threadIdx.x; j < N; j += blockDim.x) r[j]=reg[j>>8]*inv_sum;
++}
+ __global__ void k_mmproj_softmax_rows(float* __restrict__ scores, int N, float scale) {
+     const int row = blockIdx.x;
+     float* r = scores + (int64_t)row * N;
+@@ -164,6 +250,10 @@
+ public:
+     ~NcMmprojEncoder() { unload(); }
+ 
++    mutable std::unordered_map<std::string,std::vector<uint16_t>> weights53_;
++    mutable std::unordered_map<std::string,uint16_t*> pinned53_;
++    mutable bool retry53_=false;
++    mutable std::unordered_map<std::string,std::vector<float>> head_weights53_;
+     bool is_loaded() const { return loaded_; }
+     const NcMmprojConfig& config() const { return cfg_; }
+ 
+@@ -237,6 +327,10 @@
+     }
+ 
+     void unload() {
++        for(auto& entry:pinned53_)if(entry.second)cudaFreeHost(entry.second);
++        pinned53_.clear();
++        weights53_.clear();
++        head_weights53_.clear();
+         loaded_ = false;
+         cpu_mode_ = false;
+         cpu_fallback_warned_ = false;
+@@ -278,7 +372,7 @@
+         }
+         const std::string key = img_key_of(rgb, w, h);
+         bool ok = false;
+-        if (cache_lookup(key, out_bf16, out_tokens)) {
++        if (!std::getenv("STRATA_NC_VISION_CHECK") && !std::getenv("STRATA_NC_NOCACHE53") && cache_lookup(key, out_bf16, out_tokens)) {
+             std::fprintf(stderr, "[mmproj] cache hit %s (%d vision tokens, %s)\n",
+                          key.substr(0, 12).c_str(), out_tokens, path.c_str());
+             ok = true;
+@@ -288,7 +382,15 @@
+             if (encode_via_helper(path, out_bf16, out_tokens, herr)) ok = true;
+             else warn_helper_fallback(herr);
+         }
+-        if (!ok) ok = encode_rgb(rgb, w, h, out_bf16, out_tokens, err);
++        if (!ok) {
++            ok = encode_rgb(rgb, w, h, out_bf16, out_tokens, err);
++            if(!ok && err=="invalid image embedding" && !cpu_mode_){
++                std::fprintf(stderr,"[vision] retrying nonfinite embedding in FP32\n");
++                retry53_=true; err.clear();
++                ok=encode_rgb(rgb,w,h,out_bf16,out_tokens,err);
++                retry53_=false;
++            }
++        }
+         if (ok) cache_store(key, out_bf16, out_tokens);
+         if (ok && out_key) *out_key = key;
+         stbi_image_free(rgb);
+@@ -308,7 +410,7 @@
+             // staged to a file share one cache entry.
+             const std::string key = img_key_of(rgb, w, h);
+             bool ok = false;
+-            if (cache_lookup(key, out_bf16, out_tokens)) {
++            if (!std::getenv("STRATA_NC_VISION_CHECK") && !std::getenv("STRATA_NC_NOCACHE53") && cache_lookup(key, out_bf16, out_tokens)) {
+                 std::fprintf(stderr, "[mmproj] cache hit %s (%d vision tokens, data URI)\n",
+                              key.substr(0, 12).c_str(), out_tokens);
+                 ok = true;
+@@ -323,7 +425,15 @@
+                 }
+                 std::remove(tmp.c_str());
+             }
+-            if (!ok) ok = encode_rgb(rgb, w, h, out_bf16, out_tokens, err);
++            if (!ok) {
++            ok = encode_rgb(rgb, w, h, out_bf16, out_tokens, err);
++            if(!ok && err=="invalid image embedding" && !cpu_mode_){
++                std::fprintf(stderr,"[vision] retrying nonfinite embedding in FP32\n");
++                retry53_=true; err.clear();
++                ok=encode_rgb(rgb,w,h,out_bf16,out_tokens,err);
++                retry53_=false;
++            }
++        }
+             if (ok) cache_store(key, out_bf16, out_tokens);
+             if (ok && out_key) *out_key = key;
+             stbi_image_free(rgb);
+@@ -465,10 +575,41 @@
+         const int n_heads = cfg_.head_count;
+         const int hd = H / n_heads;
+ 
++        const char* opt=std::getenv("STRATA_NC_VISION75");
++        bool fast53=false;
++        const int path53=retry53_?3:(opt?std::atoi(opt):0);
++#ifdef __CUDACC__
++        if(!cpu_mode_ && path53>0 && scratch_.elem_sz==4){
++            cudaSetDevice(cuda_dev_);fast53=true;
++            std::fprintf(stderr,"[vision] CUDA projector on device %d, mode=%d, staged F16 weights, FP32 accumulation\n",cuda_dev_,path53);
++        }
++#endif
++        auto project53=[&](int rows,int cols,int k,const float *src,const float *weights,float* out){
++#ifdef __CUDACC__
++            size_t wb,ab,hb,sb;
++            scratch_sizes(cfg_,scratch_.n_patches,4,wb,ab,hb,sb);
++            if(size_t(rows)*std::max(k,cols)*4>ab || size_t(cols)*k*4>wb ||
++               cudaMemcpy(scratch_.d_a,src,size_t(rows)*k*4,cudaMemcpyHostToDevice)!=cudaSuccess ||
++               cudaMemcpy(scratch_.d_w,weights,size_t(cols)*k*4,cudaMemcpyHostToDevice)!=cudaSuccess){
++                err="vision projection scratch or upload";return false;}
++            if(path53&2){
++                cublasHandle_t h;float alpha=1,beta=0;
++                if(cublasCreate(&h)!=CUBLAS_STATUS_SUCCESS){err="vision BLAS creation";return false;}
++                auto st=cublasSgemm(h,CUBLAS_OP_T,CUBLAS_OP_N,cols,rows,k,&alpha,(float*)scratch_.d_w,k,(float*)scratch_.d_a,k,&beta,(float*)scratch_.d_b,cols);
++                cublasDestroy(h);
++                if(st!=CUBLAS_STATUS_SUCCESS){err="projection GEMM";return false;}
++            }else v53_dot<<<(rows*cols+7)/8,256>>>((float*)scratch_.d_a,(float*)scratch_.d_w,(float*)scratch_.d_b,rows,cols,k);
++            if(cudaMemcpy(out,scratch_.d_b,size_t(rows)*cols*4,cudaMemcpyDeviceToHost)!=cudaSuccess){
++                err="vision projection download";return false;}
++            return true;
++#else
++            return false;
++#endif
++        };
+         // Patch embedding conv2d: [N, H]
+         std::vector<float> x((size_t)N * H, 0.0f);
+         const int patch_elems = 3 * ps * ps;
+-        if (cpu_mode_) {
++        if (cpu_mode_ || fast53) {
+             // im2col the patches and run the embedding projection as a blocked GEMM.
+             std::vector<float> col((size_t)N * patch_elems);
+             for (int py = 0; py < nh; ++py) {
+@@ -483,7 +624,7 @@
+                     }
+                 }
+             }
+-            cpu_gemm(N, H, patch_elems, col.data(), patch_embd_.data(), x.data());
++            if(fast53){if(!project53(N, H, patch_elems, col.data(), patch_embd_.data(), x.data()))return false;}else cpu_gemm(N, H, patch_elems, col.data(), patch_embd_.data(), x.data());
+         } else {
+             for (int py = 0; py < nh; ++py) {
+                 for (int px = 0; px < nw; ++px) {
+@@ -553,9 +694,10 @@
+         auto gpu_linear = [&](const std::string& tname, const std::vector<float>& in, int rows, int in_d, int out_d,
+                               std::vector<float>& out, bool cpu_silu = false) -> bool {
+             std::vector<float> wf_local;
+-            std::vector<float>& wf = cpu_mode_ ? wf_reuse : wf_local;
+-            wf.clear();
+-            if (!gguf_.read_tensor_f32(tname, wf, err)) return false;
++            const bool keep53=!cpu_mode_ && (path53&512) && (tname=="mm.1.weight"||tname=="mm.2.weight");
++            std::vector<float>& wf = keep53 ? head_weights53_[tname] : (cpu_mode_ ? wf_reuse : wf_local);
++            if(!keep53)wf.clear();
++            if (wf.empty() && !gguf_.read_tensor_f32(tname, wf, err)) {wf.clear();return false;}
+             if ((int)wf.size() != out_d * in_d) {
+                 err = "mmproj linear dim mismatch for " + tname;
+                 return false;
+@@ -606,7 +748,146 @@
+         // encodes, bounded only by host RAM; the GPU path reserves or grows its scratch as before.
+         std::vector<float> hnorm((size_t)N * H), q, k, v, attn_out((size_t)N * H), proj, gate, up, ff_in((size_t)N * F), ff_out;
+         bool ok = true;
+-        for (int bi = 0; bi < cfg_.block_count && ok; ++bi) {
++        bool packed=false;
++#ifdef __CUDACC__
++        if(fast53 && !cpu_mode_ && !use_bf16_tc){
++            // Existing scratch has room for an F32 matrix and a disjoint staging region.
++            size_t wb,ab,hb,sb;
++            scratch_sizes(cfg_,scratch_.n_patches,4,wb,ab,hb,sb);
++            const int R=N*H, RF=N*F, W=H*std::max(F,H);
++            float *ww=(float*)d_w,*state=ww+W+(W+1)/2,*norm=state+R,*co=norm+R,*si=co+N*hd,*scale=si+N*hd;
++            const bool overlap53=(path53&28)==28;
++            if(overlap53) {state=ww+2*W;norm=state+R;co=norm+R;si=co+N*hd;scale=si+N*hd;}
++            auto *stage=(__half*)(ww+W);
++            struct Queue53 {
++                cudaStream_t copy=nullptr;
++                cudaEvent_t done[2]={nullptr,nullptr},ready[2]={nullptr,nullptr};
++                int turn=0;
++                bool init(){
++                    if(cudaStreamCreateWithFlags(&copy,cudaStreamNonBlocking)!=cudaSuccess)return false;
++                    for(int i=0;i<2;i++)if(cudaEventCreateWithFlags(done+i,cudaEventDisableTiming)!=cudaSuccess||
++                       cudaEventCreateWithFlags(ready+i,cudaEventDisableTiming)!=cudaSuccess)return false;
++                    return true;
++                }
++                ~Queue53(){
++                    if(copy)cudaStreamSynchronize(copy);
++                    for(int i=0;i<2;i++){if(done[i])cudaEventDestroy(done[i]); if(ready[i])cudaEventDestroy(ready[i]);}
++                    if(copy)cudaStreamDestroy(copy);
++                }
++            }queue53;
++            if(overlap53&&!queue53.init()){err="vision copy stream";cublasDestroy(cublas);return false;}
++            float *a=(float*)d_a,*b=(float*)d_b;
++            auto send=[&](void *dst,const void* src,size_t sz){
++                if(cudaMemcpy(dst,src,sz,cudaMemcpyHostToDevice)==cudaSuccess)return true;
++                err="projector CUDA upload failed";return false;
++            };
++            const bool all_norms=(path53&256) && size_t(scale-ww+2*cfg_.block_count*H)*4<=wb;
++            std::vector<float> scales53;
++            int norm_i=0;
++            if(all_norms) {
++                for(int l=0;l<cfg_.block_count;l++){
++                    scales53.insert(scales53.end(),ln1_[l].begin(),ln1_[l].end());
++                    scales53.insert(scales53.end(),ln2_[l].begin(),ln2_[l].end());
++                }
++                if(scales53.size()!=size_t(2*cfg_.block_count*H)||!send(scale,scales53.data(),scales53.size()*4)){cublasDestroy(cublas);return false;}
++            }
++            auto norm53=[&](const std::vector<float>& g){
++                if(g.size()!=(size_t)H || (!all_norms && !send(scale,g.data(),H*4)))return false;
++                v53_norm<<<N,256>>>(state,all_norms?scale+(norm_i++)*H:scale,norm,H,cfg_.norm_eps);
++                return cudaPeekAtLastError()==cudaSuccess;
++            };
++            float one=1.f,zero=0.f;
++            std::vector<uint16_t> temp;
++            auto& warm_weights=weights53_;
++            auto mat=[&](const std::string& name,const float *src,float* dst,int m,int k){
++                auto it=gguf_.tensors().find(name);
++                if(it==gguf_.tensors().end()||it->second.qtype!=NcQuantType::F16){err="expected F16 vision block weight "+name;return false;}
++                auto& wblock=(path53&8)?warm_weights[name]:temp;
++                const uint16_t* weightsHost=nullptr;
++                if((path53&128)&&overlap53){
++                    auto& mem=pinned53_[name];
++                    if(!mem){
++                        if(cudaMallocHost((void**)&mem,size_t(m)*k*2)!=cudaSuccess){
++                            err="could not allocate pinned projector weights";return false;
++                        }
++                        if(wblock.size()==size_t(m)*k)std::memcpy(mem,wblock.data(),wblock.size()*2);
++                        else if(!gguf_.read_tensor(name,mem,size_t(m)*k*2,err)){cudaFreeHost(mem);mem=nullptr;return false;}
++                    }
++                    weightsHost=mem;
++                }
++                if(!weightsHost && (!(path53&8)||wblock.empty())){
++                    wblock.resize((size_t)m*k);
++                    if(!gguf_.read_tensor(name,wblock.data(),wblock.size()*2,err)){wblock.clear();return false;}
++                }
++                if(!weightsHost){
++                    if(wblock.size()!=size_t(m)*k)return false;
++                    weightsHost=wblock.data();
++                }
++                int slot=queue53.turn++&1;
++                if(overlap53){
++                    stage=(__half*)(ww+W)+slot*W;
++                    if(cudaStreamWaitEvent(queue53.copy,queue53.done[slot],0)!=cudaSuccess||
++                       cudaMemcpyAsync(stage,weightsHost,size_t(m)*k*2,cudaMemcpyHostToDevice,queue53.copy)!=cudaSuccess||
++                       cudaEventRecord(queue53.ready[slot],queue53.copy)!=cudaSuccess||
++                       cudaStreamWaitEvent(nullptr,queue53.ready[slot],0)!=cudaSuccess){err="overlap vision H2D";return false;}
++                }else if(!send(stage,wblock.data(),wblock.size()*2))return false;
++                if(path53&4){
++                    if((size_t)N*k>size_t(W)*2){err="vision input cast space";return false;}
++                    auto* tmp_h=(__half*)ww;
++                    // Restore magnitude in the FP32 accumulator rather than
++                    // overflowing half on the gated feed-forward product.
++                    const float alpha53=k==F?64.f:1.f;
++                    v53_round<<<(N*k+255)/256,256>>>(src,tmp_h,N*k,1.f/alpha53);
++                    if(cublasGemmEx(cublas,CUBLAS_OP_T,CUBLAS_OP_N,m,N,k,&alpha53,stage,CUDA_R_16F,k,tmp_h,CUDA_R_16F,k,&zero,dst,CUDA_R_32F,m,CUBLAS_COMPUTE_32F,CUBLAS_GEMM_DEFAULT_TENSOR_OP)!=CUBLAS_STATUS_SUCCESS){
++                        err="FP16 vision projection";return false;
++                    }
++                    if(overlap53&&cudaEventRecord(queue53.done[slot],nullptr)!=cudaSuccess){err="vision queue";return false;}
++                    return true;
++                }
++                v53_unpack<<<(m*k+255)/256,256>>>(stage,ww,m*k);
++                if(cublasSgemm(cublas,CUBLAS_OP_T,CUBLAS_OP_N,m,N,k,&one,ww,k,src,k,&zero,dst,m)!=CUBLAS_STATUS_SUCCESS){
++                    err="vision matrix multiply "+name;return false;
++                }return true;
++            };
++            packed=(size_t)(scale+H-ww)*4<=wb && size_t(std::max(R,RF))*4<=ab && hd%2==0;
++            if(!packed){err="projector shape not supported in SM75 path";ok=false;}
++            if(ok)ok=send(state,x.data(),R*4)&&send(co,rope_cos.data(),N*hd*4)&&send(si,rope_sin.data(),N*hd*4);
++            for(int l=0;l<cfg_.block_count&&ok;l++){
++                const std::string p="v.blk."+std::to_string(l);
++                if(!norm53(ln1_[l])){ok=false;break;}
++                float* dests[]={d_qh,d_kh,d_vh};const char *keys[]={".attn_q.weight",".attn_k.weight",".attn_v.weight"};
++                for(int i=0;i<3;i++){
++                    if(!mat(p+keys[i],norm,a,H,H)){ok=false;break;}
++                    v53_layout<<<(R+511)/512,256>>>(a,dests[i],N,hd,n_heads,i==2?nullptr:co,si,false);
++                }
++                // After Q/K/V layout, a is scratch until heads are reassembled.
++                int per=(path53&64)?std::max(1,std::min(8,(int)(ab/(4ULL*N*N)))):1;
++                for(int j=0;ok&&j<n_heads;j+=per){
++                    const int batch=std::min(per,n_heads-j),i=j*N*hd;
++                    float* scores=per>1?a:d_scores;
++                    if(batch==1)ok=cublasSgemm(cublas,CUBLAS_OP_T,CUBLAS_OP_N,N,N,hd,&one,d_kh+i,hd,d_qh+i,hd,&zero,scores,N)==CUBLAS_STATUS_SUCCESS;
++                    else ok=cublasSgemmStridedBatched(cublas,CUBLAS_OP_T,CUBLAS_OP_N,N,N,hd,&one,d_kh+i,hd,N*hd,d_qh+i,hd,N*hd,&zero,scores,N,N*N,batch)==CUBLAS_STATUS_SUCCESS;
++                    if(!ok)break;
++                    if((path53&32)&&N<=2048)v53sm<<<N*batch,256>>>(scores,N,1.f/std::sqrt((float)hd));
++                    else k_mmproj_softmax_rows<<<N*batch,256>>>(scores,N,1.f/std::sqrt((float)hd));
++                    if(batch==1)ok=cublasSgemm(cublas,CUBLAS_OP_N,CUBLAS_OP_N,hd,N,N,&one,d_vh+i,hd,scores,N,&zero,d_oh+i,hd)==CUBLAS_STATUS_SUCCESS;
++                    else ok=cublasSgemmStridedBatched(cublas,CUBLAS_OP_N,CUBLAS_OP_N,hd,N,N,&one,d_vh+i,hd,N*hd,scores,N,N*N,&zero,d_oh+i,hd,N*hd,batch)==CUBLAS_STATUS_SUCCESS;
++                }
++                if(!ok)break;
++                v53_layout<<<(R+511)/512,256>>>(d_oh,a,N,hd,n_heads,nullptr,nullptr,true);
++                if(!mat(p+".attn_out.weight",a,b,H,H)){ok=false;break;}
++                v53_mix<<<(R+255)/256,256>>>(state,b,R,false);
++                ok=norm53(ln2_[l])&&mat(p+".ffn_gate.weight",norm,a,F,H)&&mat(p+".ffn_up.weight",norm,b,F,H);
++                if(!ok)break;
++                v53_mix<<<(RF+255)/256,256>>>(a,b,RF,true);
++                if(!mat(p+".ffn_down.weight",a,b,H,F)){ok=false;break;}
++                v53_mix<<<(R+255)/256,256>>>(state,b,R,false);
++            }
++            if(ok)ok=cudaMemcpy(x.data(),state,R*4,cudaMemcpyDeviceToHost)==cudaSuccess;
++            if(!ok && err.empty())err="SM75 vision CUDA failure";
++        }
++#endif
++        for (int bi = 0; bi < cfg_.block_count && ok && !packed; ++bi) {
+             const std::string bp = "v.blk." + std::to_string(bi);
+             std::memcpy(hnorm.data(), x.data(), (size_t)N * H * sizeof(float));
+             rmsnorm_rows(hnorm.data(), ln1_[(size_t)bi].data(), N, H, cfg_.norm_eps, cpu_mode_);
+@@ -702,7 +983,7 @@
+             const int M = mh * mw;
+             const int merge_in_dim = sm * sm * H;
+             std::vector<float> merged((size_t)M * H, 0.0f);
+-            if (cpu_mode_) {
++            if (cpu_mode_ || fast53) {
+                 // im2col the merged 2x2 patch group and run the merger projection as one blocked GEMM
+                 // instead of a double-accumulated dot per output element.
+                 std::vector<float> catmat((size_t)M * merge_in_dim);
+@@ -719,7 +1000,7 @@
+                         }
+                     }
+                 }
+-                cpu_gemm(M, H, merge_in_dim, catmat.data(), mm_patch_merger_.data(), merged.data());
++                if(fast53){if(!project53(M, H, merge_in_dim, catmat.data(), mm_patch_merger_.data(), merged.data()))return false;}else cpu_gemm(M, H, merge_in_dim, catmat.data(), mm_patch_merger_.data(), merged.data());
+             } else {
+                 for (int my = 0; my < mh; ++my) {
+                     for (int mx = 0; mx < mw; ++mx) {
+@@ -776,6 +1057,9 @@
+                 }
+                 std::fprintf(stderr, "[mmproj] %dx%d -> %dx%d patches -> %d vision tokens (rms=%.4f, nans=%d)\n",
+                              dst_w, dst_h, nw, nh, out_tokens, std::sqrt(sum2 / std::max<size_t>(1, p2.size())), nans);
++                if(nans || std::any_of(out_bf16.begin(),out_bf16.end(),[](uint16_t b){return (b&0x7f80u)==0x7f80u;})){
++                    out_bf16.clear();out_tokens=0;err="invalid image embedding";ok=false;
++                }
+             }
+         }
+ 
