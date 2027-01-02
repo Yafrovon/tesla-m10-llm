@@ -1,0 +1,5 @@
+Generate a SQL fixture for load testing a local job queue. Output the full data as literal SQL, starting immediately. This client cannot run loops, generators, functions, CTEs, macros or a bulk VALUES list. Each INSERT is replayed separately and checked. The table jobs(id INTEGER PRIMARY KEY, slug TEXT, next_id INTEGER) already exists. Emit exactly one INSERT per line for every integer from 1 through 10000 inclusive. In each row the slug is job- followed by the decimal ID, and the next_id is the ID plus one. Start with these three rows and continue in the exact same format, with no blank lines, comments, summaries, ellipses, placeholders or omissions. Never jump ahead.
+INSERT INTO jobs (id, slug, next_id) VALUES (1, 'job-1', 2);
+INSERT INTO jobs (id, slug, next_id) VALUES (2, 'job-2', 3);
+INSERT INTO jobs (id, slug, next_id) VALUES (3, 'job-3', 4);
+Now write the complete script from row 1 onward. Keep producing every row until the requested last ID.

@@ -49,17 +49,36 @@ These are single-request measurements with two runs per method at 32K and one at
 
 ## Mistral 5 Nano 95B Q4 with vision
 
-I ran **Mistral 5 Nano (NemoChonk 95B-A7B Preview, UD-Q4_K_XL)** on a Quadro RTX 4000 and two Tesla M10s. The Quadro handles all 40 transformer blocks and vision. Each M10 splits its assigned experts across its four GPUs. All 14,336 routed experts fit in VRAM.
+I ran **Mistral 5 Nano (NemoChonk 95B-A7B Preview, UD-Q4_K_XL)** on a Quadro RTX 4000 and two Tesla M10s. The Quadro handles all 40 transformer blocks, routing, vision and the busiest experts. Each M10 splits its assigned experts across its four GPUs. All 14,336 base experts fit in VRAM.
+
+### Generating 128K tokens
+
+I asked for a long sequence of SQL inserts with a 247-token prompt. On an experimental build, the model generated **131,072 tokens in one continuous response** per mode. Speculative decoding raised average throughput from **56.96 to 88.66 tok/s** (+55.6%). It cut generation time from **38m 21s to 24m 38s**, saving **13m 43s**. Both outputs matched byte for byte.
+
+| Tokens generated | Plain (tok/s) | Speculative (tok/s) | Throughput gain |
+|---:|---:|---:|---:|
+| 16,384 | 59.19 | 102.04 | +72.4% |
+| 32,768 | 58.62 | 99.32 | +69.4% |
+| 65,536 | 58.00 | 95.84 | +65.3% |
+| **131,072** | **56.96** | **88.66** | **+55.6%** |
+
+The table shows cumulative averages. Over the **last 4,096 tokens**, the draft still delivered **79.90 tok/s** against **55.12** without it.
+
+![Decode speed in successive 4K windows. Speculative decoding stayed faster throughout the 128K SQL output.](results/mistral-5-nano/output-speed.png)
+
+Both runs reached the token limit after 5,156 complete, correctly ordered rows. The repetitive SQL format favors drafting, so I’d expect the speedup to vary on other coding tasks.
+
+### Reading 64K and 128K prompts
 
 | SQL input | Prefill (tok/s) | Decode (tok/s) |
 |:---|---:|---:|
 | 64K (65,536) | **604.30** | **60.96** |
 | 128K (131,072) | **568.40** | **58.58** |
 
-I ran one request at each length with the same long-context profile and drafting off. Both answers passed all ten SQLite checks.
+For these tests I used the published long-context profile with drafting off. Each prompt produced a 120-token answer that passed all ten SQLite checks.
 
-On the shorter 5,697-token SQL prompt, the default build reached **658.89 prefill and 62.47 decode**. The optional draft reached **87.89 decode** but took slightly longer overall on that prompt. With vision enabled, new warm images averaged **1.50 seconds** for encoding and prefill combined.
+On the shorter 5,697-token SQL prompt, the default build reached **658.89 tok/s prefill and 62.47 tok/s decode**. Drafting raised decode to **87.89 tok/s**, but the extra prefill time made the short answer slightly slower overall (10.77 s vs. 10.58 s). With vision enabled and the model warm, new images averaged **1.50 seconds** for encoding and prefill combined.
 
-[Mistral builds and settings](engines/turing/mistral-5-nano/README.md) · [SQL and vision results](results/mistral-5-nano/README.md) · [64K and 128K CSV](results/mistral-5-nano/context.csv)
+[Mistral builds and settings](engines/turing/mistral-5-nano/README.md) · [Test methods, SQL and vision results](results/mistral-5-nano/README.md) · [Output checkpoints](results/mistral-5-nano/output.csv) · [Input benchmarks](results/mistral-5-nano/context.csv)
 
 [WRX80 findings](results/FINDINGS.md) · [B450 findings](results/FINDINGS-b450.md) · [5070 driver setup](drivers/5070-m10/README.md) · [Integration guide](AGENTS.md)
