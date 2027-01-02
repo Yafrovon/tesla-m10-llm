@@ -8,10 +8,10 @@ I tested [NemoChonk Nano 95B-A7B Preview](https://huggingface.co/unsloth/NemoCho
 
 I asked for 10,000 literal SQL inserts to keep the model generating a sequence I could check row by row. I ran the same [prompt](output-prompt.txt) once per mode. Each run generated **131,072 new tokens**, with no additional prompts or cache resets. The model accepted 95,515 of 106,608 draft tokens (89.6%). This repetitive task is particularly favorable to speculative decoding.
 
-| Mode | Prefill (247 tokens) | Decode time | Mean tok/s | Final 4K tok/s | Quadro peak | Hottest M10 die |
+| Mode | Prefill (247 tokens) | Decode time | Mean decode (tok/s) | Final 4K tok/s | Quadro peak | Hottest M10 die |
 |:---|---:|---:|---:|---:|---:|---:|
-| Plain | 0.506 s | 38m 21s | 56.96 | 55.12 | 77 °C | 53 °C |
-| Speculative | 0.564 s | 24m 38s | **88.66** | **79.90** | 77 °C | 59 °C |
+| Plain | 487.88 tok/s (0.506 s) | 38m 21s | 56.96 | 55.12 | 77 °C | 53 °C |
+| Speculative | 437.67 tok/s (0.564 s) | 24m 38s | **88.66** | **79.90** | 77 °C | 59 °C |
 
 Drafting saved **13m 43s** of decode time. The advantage narrowed as the response grew. Each point below measures only the latest 4,096 tokens.
 

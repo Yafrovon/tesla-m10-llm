@@ -55,14 +55,14 @@ I ran **Mistral 5 Nano (NemoChonk 95B-A7B Preview, UD-Q4_K_XL)** on a Quadro RTX
 
 I asked for a long sequence of SQL inserts with a 247-token prompt. On an experimental build, the model generated **131,072 tokens in one continuous response** per mode. Speculative decoding raised average throughput from **56.96 to 88.66 tok/s** (+55.6%). It cut generation time from **38m 21s to 24m 38s**, saving **13m 43s**. Both outputs matched byte for byte.
 
-| Tokens generated | Plain (tok/s) | Speculative (tok/s) | Throughput gain |
-|---:|---:|---:|---:|
-| 16,384 | 59.19 | 102.04 | +72.4% |
-| 32,768 | 58.62 | 99.32 | +69.4% |
-| 65,536 | 58.00 | 95.84 | +65.3% |
-| **131,072** | **56.96** | **88.66** | **+55.6%** |
+| Tokens generated | Prefill (tok/s)<br>Plain / Speculative | Plain decode (tok/s) | Speculative decode (tok/s) | Decode gain |
+|---:|---:|---:|---:|---:|
+| 16,384 | 487.88 / 437.67 | 59.19 | 102.04 | +72.4% |
+| 32,768 | 487.88 / 437.67 | 58.62 | 99.32 | +69.4% |
+| 65,536 | 487.88 / 437.67 | 58.00 | 95.84 | +65.3% |
+| **131,072** | **487.88 / 437.67** | **56.96** | **88.66** | **+55.6%** |
 
-The table shows cumulative averages. Over the **last 4,096 tokens**, the draft still delivered **79.90 tok/s** against **55.12** without it.
+Each run processed the 247-token prompt once, so the same prefill rates apply to all four checkpoints. Decode rates are cumulative averages. Over the **last 4,096 tokens**, the draft still delivered **79.90 tok/s** against **55.12** without it.
 
 ![Decode speed in successive 4K windows. Speculative decoding stayed faster throughout the 128K SQL output.](results/mistral-5-nano/output-speed.png)
 
