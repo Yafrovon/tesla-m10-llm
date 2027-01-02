@@ -31,6 +31,24 @@ Every token ID and all 357,645 output bytes matched between runs. I checked the 
 - **Placement.** All 14,336 base experts stayed in VRAM. The draft added 512 more in VRAM and reduced the Quadro’s slots per routed layer from ten to five. The Quadro and all eight M10 dies processed expert work during both prefill and decode, with zero CPU fallback. In each run I compared the split experts with unsplit calculations 24 times. Maximum relative L2 error was below 10⁻⁷.
 - **Cooling.** I capped the Quadro at 105 W and each M10 die at 34 W. Sampled combined GPU power peaked at 288.00 W plain and 320.57 W with drafting. This excludes the rest of the system. Neither run triggered a thermal slowdown flag.
 
+## Long-context Python coding
+
+I asked Mistral 5 Nano Q4 to implement a Python report, reconcile streaming batches and write tests. I compared plain decoding with full-vocabulary Q8_0 multi-token prediction at adaptive depth up to three. Both used the experimental r18 build, a 163,840-token context, a 105 W Quadro limit and 34 W per M10 die. The [published profiles](../../engines/turing/mistral-5-nano/README.md#pick-a-profile) still use separate settings for long context and drafting.
+
+Each pair below lists **plain / speculative**. Times include prefill and generation and exclude model loading and cooldowns. Each cell reports one run per mode.
+
+| Input tokens | Output limit | Tokens generated | Total time (s) | External checks |
+|---:|---:|---:|---:|:---|
+| 65,536 | 4,096 | 2,452 / 4,096 | 152.00 / 172.41 | Plain passed 40/40, draft incomplete |
+| 65,536 | 8,192 | 3,705 / 1,947 | 174.26 / 136.57 | Both passed 40/40 |
+| 131,072 | 4,096 | 4,096 / 4,096 | 306.91 / 301.68 | Both incomplete |
+| 131,072 | 8,192 | 8,192 / 8,192 | 382.92 / 371.01 | Both incomplete |
+| 131,079 with starter | 4,096 | 1,812 / 1,841 | 264.08 / 259.23 | Both passed 40/40 |
+
+At 64K, the successful speculative answer was much shorter, which accounts for part of the time saved. At 128K, I added seven input tokens to start the answer with a Python code fence and `def report(rows):`. Both completions then passed the external checks. The plain answer had an incorrect expected order in one of its own tests.
+
+**Where the 400-token estimate comes from.** In the 128K completion, prefill took 231.004 s plain and 232.490 s with drafting. Decode took 33.073 s plain and 26.741 s with drafting. The first token comes from prefill. For equal-length answers at the observed speeds, the extra 1.486 s of prefill pays for itself at `1 + 1.486 / (1/54.76 − 1/68.81) ≈ 400` output tokens. Different prompts and draft acceptance rates move that point.
+
 ## 64K and 128K SQL measurements
 
 | SQL input | Prefill (tok/s) | Decode (tok/s) |

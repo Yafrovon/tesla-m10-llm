@@ -68,6 +68,21 @@ Each run processed the 247-token prompt once, so the same prefill rates apply to
 
 Both runs reached the token limit after 5,156 complete, correctly ordered rows. The repetitive SQL format favors drafting, so I’d expect the speedup to vary on other coding tasks.
 
+### When to use speculative decoding with Mistral 5 Nano
+
+**I’d enable drafting for long code generation, refactors and large SQL scripts.** I’d keep it off for short queries, image classification and brief answers about long documents. Prefill costs a little more with drafting, so the expected **answer length** matters even when the prompt is huge.
+
+These are the two Python comparisons where both modes passed all 40 external checks on the experimental r18 build.
+
+| Python input | Prefill (tok/s)<br>Plain / Speculative | Decode (tok/s)<br>Plain / Speculative | Decode gain |
+|:---|---:|---:|---:|
+| 64K | 601.56 / 598.67 | 56.71 / **71.82** | **+26.6%** |
+| 128K with a function signature supplied | 567.43 / 563.81 | 54.76 / **68.81** | **+25.7%** |
+
+On the 128K completion, drafting added **1.49 s** to prefill and saved **6.33 s** on generation. Total time fell from **264.08 s to 259.23 s**. At those rates, I’d expect to break even at roughly **400 generated tokens** for equal-length answers. That estimate depends on how often the model accepts draft tokens.
+
+Without the supplied function signature, both 128K runs hit the 8,192-token output cap before finishing. [See the coding results, output limits and break-even calculation](results/mistral-5-nano/README.md#long-context-python-coding).
+
 ### Reading 64K and 128K prompts
 
 | SQL input | Prefill (tok/s) | Decode (tok/s) |
